@@ -1,5 +1,6 @@
 package com.siny.mobilebasic;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
@@ -11,6 +12,13 @@ import com.siny.mobilebasic.modules.GitHubContentsRepository;
 import org.junit.Test;
 
 public final class ModuleContractTest {
+    @Test public void manifestRequestsAlwaysBypassSharedCache() {
+        assertEquals("https://updates.example.test/feed.json?_ma_refresh=42",
+                AutoUpdateModule.cacheBustedManifestUrl("https://updates.example.test/feed.json", 42L));
+        assertEquals("https://updates.example.test/feed.json?channel=stable&_ma_refresh=43",
+                AutoUpdateModule.cacheBustedManifestUrl("https://updates.example.test/feed.json?channel=stable", 43L));
+    }
+
     @Test public void stalePendingUpdateIsClearedAfterItsVersionIsInstalled() {
         assertTrue(AutoUpdateModule.pendingUpdateAlreadyInstalled(1029L, 1029L));
         assertTrue(AutoUpdateModule.pendingUpdateAlreadyInstalled(1030L, 1029L));

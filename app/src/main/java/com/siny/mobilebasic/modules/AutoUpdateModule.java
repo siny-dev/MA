@@ -311,13 +311,18 @@ public final class AutoUpdateModule {
     }
 
     private String readUrl(String url,int maximum) throws IOException{
-        HttpURLConnection connection=openFollowingRedirects(url,"application/json");
+        HttpURLConnection connection=openFollowingRedirects(cacheBustedManifestUrl(url,System.currentTimeMillis()),"application/json");
         try{int code=connection.getResponseCode();if(code!=200)throw new IOException("Manifest server returned HTTP "+code);return readLimited(connection.getInputStream(),maximum);}finally{connection.disconnect();}
     }
 
     private void download(String url,File target) throws IOException{
         HttpURLConnection connection=openFollowingRedirects(url,"application/vnd.android.package-archive, application/octet-stream");
         try{int code=connection.getResponseCode();if(code!=200)throw new IOException("Update server returned HTTP "+code);long declared=connection.getContentLengthLong();if(declared>MAX_APK_BYTES)throw new IOException("Update package exceeds size limit");try(InputStream in=connection.getInputStream();OutputStream out=Files.newOutputStream(target.toPath())){byte[] buffer=new byte[64*1024];int n;long total=0;while((n=in.read(buffer))!=-1){total+=n;if(total>MAX_APK_BYTES)throw new IOException("Update package exceeds size limit");out.write(buffer,0,n);}}}finally{connection.disconnect();}
+    }
+
+    public static String cacheBustedManifestUrl(String value,long nonce){
+        if(value==null||value.trim().isEmpty())throw new IllegalArgumentException("Update manifest URL is empty.");
+        return value+(value.contains("?")?"&":"?")+"_ma_refresh="+nonce;
     }
 
     private HttpURLConnection openFollowingRedirects(String value,String accept) throws IOException{
@@ -329,6 +334,7 @@ public final class AutoUpdateModule {
             try{
                 connection=(HttpURLConnection)new URL(current).openConnection();
                 connection.setRequestMethod("GET");connection.setRequestProperty("Accept",accept);
+                connection.setUseCaches(false);connection.setRequestProperty("Cache-Control","no-cache, no-store, max-age=0");connection.setRequestProperty("Pragma","no-cache");
                 connection.setConnectTimeout(6000);connection.setReadTimeout(12000);connection.setInstanceFollowRedirects(false);
                 int code=connection.getResponseCode();
                 if(code==301||code==302||code==303||code==307||code==308){

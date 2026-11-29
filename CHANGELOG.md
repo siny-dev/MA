@@ -1,5 +1,11 @@
 # MA change history
 
+## 1.0.044 development (2026-11-30)
+
+- Bypass shared CDN caching for every AutoUpdate manifest check so a newly promoted stable feed is visible immediately.
+- Add no-cache request headers and per-check query nonces to stable, emergency, and rollback feed reads.
+- Add regression coverage for cache-busting manifest URLs.
+
 ## 1.0.043 development (2026-11-30)
 
 - Clear a staged update after Android has installed that version, even when the PackageInstaller callback could not bring MA back to the foreground.
