@@ -6,6 +6,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 import shutil
 import subprocess
@@ -173,7 +174,7 @@ def main() -> int:
                     "/candidate.apk": (candidate.read_bytes(), "application/vnd.android.package-archive"),
                     "/forced-old-source.apk": (forced_candidate.read_bytes(), "application/vnd.android.package-archive"),
                 }
-                item = routes.get(self.path)
+                item = routes.get(urlsplit(self.path).path)
                 if item is None:
                     self.send_error(404)
                     return

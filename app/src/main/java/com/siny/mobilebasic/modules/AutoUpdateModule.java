@@ -267,16 +267,25 @@ public final class AutoUpdateModule {
             params.setAppPackageName(context.getPackageName());params.setSize(apk.length());
             if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
             int sessionId=installer.createSession(params);
-            try(PackageInstaller.Session session=installer.openSession(sessionId);FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
-                byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
+            try(PackageInstaller.Session session=installer.openSession(sessionId)){
+                try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
+                    byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
+                }
                 Intent resultIntent=new Intent(context,UpdateStatusActivity.class).setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT).putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                 int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
                 PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
+                // PackageInstaller refuses commit while any write stream remains open.
                 session.commit(callback.getIntentSender());
             }catch(Exception e){installer.abandonSession(sessionId);throw e;}
             settings.markPendingUpdateInstallAttempted();
             return new Result("install-started","Android 설치 화면에서 업데이트를 확인하세요.",settings.pendingUpdateVersionCode());
-        }catch(Exception e){return new Result("error",safeMessage(e),settings.pendingUpdateVersionCode());}
+        }catch(Exception e){
+            android.util.Log.e("AutoUpdateInstall", "PackageInstaller rejected staged update", e);
+            String message=e instanceof SecurityException
+                    ? "Android 설치기가 업데이트 적용을 거부했습니다. 업데이트 확인을 다시 시도해 주세요."
+                    : "Android 설치 단계에서 업데이트를 적용하지 못했습니다. 최신 버전을 다시 확인하세요.";
+            return new Result("error",message,settings.pendingUpdateVersionCode());
+        }
     }
 
     public static boolean isSecureUrl(String value,boolean debugBuild){

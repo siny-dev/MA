@@ -1,5 +1,11 @@
 # MA change history
 
+## 1.0.045 development (2026-11-30)
+
+- Close the staged APK input and PackageInstaller write stream before committing the install session. Android rejects commits while a write stream is open; MA had incorrectly shown this installer rejection as a SHA-256 integrity failure.
+- Log PackageInstaller failures and show an installer-stage message instead of mislabeling install rejection as package-integrity failure.
+- Update the disposable AutoUpdate AVD server to route cache-busted feed requests by URL path, keeping the full emulator regression valid with uncached manifest checks.
+
 ## 1.0.044 development (2026-11-30)
 
 - Bypass shared CDN caching for every AutoUpdate manifest check so a newly promoted stable feed is visible immediately.
