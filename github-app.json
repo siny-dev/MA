@@ -4,6 +4,7 @@
   "app_id": "ma-3c44c3e1b8",
   "app_code": "ma-3c44c3e1b8",
   "application_id": "com.siny.apps.ma_3c44c3e1b8",
+  "signing_certificate_sha256": "d2206ba8af559c091b82d7dd65e16f597629c361c623f93f0da10a5a43c84679",
   "platform": "android",
   "repository_name": "MA",
   "repository_url": "https://github.com/siny-dev/MA",
@@ -19,13 +20,19 @@
       "branch": "main",
       "manifest_path": "feeds/ma-3c44c3e1b8/stable.json",
       "manifest_url": "https://raw.githubusercontent.com/siny-dev/auto-update/main/feeds/ma-3c44c3e1b8/stable.json"
+    },
+    "AutoSyncData": {
+      "repository": "siny-dev/autosync-ma-3c44c3e1b8",
+      "branch": "main",
+      "data_path": "space/ma-3c44c3e1b8/state.json"
     }
   },
   "sync": {
-    "mode": "local-only",
-    "protocol": "autosync-v1",
-    "repository": "siny-dev/AutoSync",
-    "data_path": "space/ma-3c44c3e1b8"
+    "mode": "github-repository",
+    "protocol": "autosync-github-state-v1",
+    "repository": "siny-dev/autosync-ma-3c44c3e1b8",
+    "branch": "main",
+    "data_path": "space/ma-3c44c3e1b8/state.json"
   },
   "modules": [
     {
@@ -40,5 +47,7 @@
       "api_major": 1,
       "manifest_sha256": "b418aebca2a391ef3342ee2e4c3323691d09e9833164d6fabc2b224ccc2eeab6"
     }
-  ]
+  ],
+  "clone_url": "https://github.com/siny-dev/MA.git",
+  "emergency_update_manifest_url": "https://raw.githubusercontent.com/siny-dev/MA/main/.emergency-update/force.json"
 }

@@ -26,7 +26,7 @@ public final class UpdateStatusActivity extends Activity {
             new AutoUpdateModule(this,new SecureSettings(this,com.siny.mobilebasic.AppIdentity.APP_ID)).clearPendingUpdateAfterSuccess();
             Toast.makeText(this,"업데이트를 적용했습니다.",Toast.LENGTH_LONG).show();
         }else{
-            Toast.makeText(this,"Android가 업데이트 설치를 완료하지 못했습니다.",Toast.LENGTH_LONG).show();
+            Toast.makeText(this,"Android가 업데이트를 설치하지 않았습니다. 최신 버전 확인을 눌러 다시 시도할 수 있습니다.",Toast.LENGTH_LONG).show();
         }
         finish();
     }

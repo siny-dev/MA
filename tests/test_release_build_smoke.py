@@ -41,7 +41,7 @@ class ReleaseBuildSmokeTests(unittest.TestCase):
             env.update({
                 "JAVA_HOME": str(JAVA), "ANDROID_HOME": str(SDK), "ANDROID_SDK_ROOT": str(SDK),
                 "GRADLE_USER_HOME": str(TOOLCHAIN / "gradle-home"),
-                "APP_VERSION_NAME": "1.0.7", "APP_VERSION_CODE": "7",
+                "APP_VERSION_NAME": "1.0.8", "APP_VERSION_CODE": "8",
                 "ANDROID_KEYSTORE_PATH": str(keystore), "ANDROID_KEYSTORE_PASSWORD": password,
                 "ANDROID_KEY_ALIAS": "smoke-test", "ANDROID_KEY_PASSWORD": password,
             })
@@ -59,7 +59,7 @@ class ReleaseBuildSmokeTests(unittest.TestCase):
             badging = subprocess.run([str(BUILD_TOOLS / "aapt.exe"), "dump", "badging", str(apk)],
                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
                                      check=True, timeout=60).stdout
-            self.assertIn("package: name='com.siny.apps.ma_3c44c3e1b8' versionCode='7' versionName='1.0.7'", badging)
+            self.assertIn("package: name='com.siny.apps.ma_3c44c3e1b8' versionCode='8' versionName='1.0.8'", badging)
 
 
 if __name__ == "__main__":

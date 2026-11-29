@@ -12,7 +12,7 @@ import java.net.URL;
 
 /** Sends a finger-held WAV clip to NAVER CLOVA CSR. */
 public final class ClovaSpeechClient {
-    private static final String ENDPOINT = "https://naveropenapi.apigw.ntruss.com/recog/v1?lang=Kor";
+    static final String ENDPOINT = "https://naveropenapi.apigw.ntruss.com/recog/v1/stt?lang=Kor";
 
     public String transcribe(byte[] wav, String keyId, String key) throws IOException {
         if (wav == null || wav.length < 44) throw new IOException("녹음된 음성이 없습니다.");

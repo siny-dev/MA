@@ -5,21 +5,21 @@ import android.app.AlertDialog;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.AudioRecord;
-import android.content.pm.PackageInfo;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.MotionEvent;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -31,15 +31,18 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.speech.tts.TextToSpeech;
 
-import com.siny.mobilebasic.assistant.ClovaSpeechClient;
-import com.siny.mobilebasic.assistant.ClovaStudioClient;
+import com.siny.mobilebasic.assistant.GeminiAssistantClient;
+import com.siny.mobilebasic.assistant.AssistantDialogueMemory;
+import com.siny.mobilebasic.assistant.AssistantFlowGuard;
 import com.siny.mobilebasic.assistant.DestinationContext;
 import com.siny.mobilebasic.assistant.DestinationConversation;
 import com.siny.mobilebasic.assistant.NaverMapLink;
-import com.siny.mobilebasic.assistant.NaverPlaceSearchClient;
 import com.siny.mobilebasic.assistant.NaverPlaceRelevance;
+import com.siny.mobilebasic.assistant.NaverPlaceSearchClient;
 import com.siny.mobilebasic.assistant.PcmAudioRecorder;
 import com.siny.mobilebasic.assistant.PlaceCandidate;
+import com.siny.mobilebasic.assistant.RejectedPlaceRegistry;
+
 import com.siny.mobilebasic.modules.AutoSyncModule;
 import com.siny.mobilebasic.modules.AutoUpdateModule;
 import com.siny.mobilebasic.modules.MobileJobs;
@@ -50,6 +53,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -59,13 +64,24 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
-/** A feature-free app shell with the shared update and sync modules wired in. */
+/** MA voice assistant with shared AutoUpdate and AutoSync modules. */
 public final class MainActivity extends Activity {
     private static final int REQUEST_AUDIO = 41;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "mobile-basic-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final ExecutorService assistantWorker = Executors.newFixedThreadPool(2, r -> {
+        Thread thread = new Thread(r, "ma-assistant-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final ExecutorService voiceWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "ma-clova-voice");
         thread.setDaemon(true);
         return thread;
     });
@@ -76,6 +92,8 @@ public final class MainActivity extends Activity {
     private AutoSyncModule autosync;
     private AutoUpdateModule autoupdate;
     private LinearLayout root;
+    private FrameLayout screen;
+    private FrameLayout mandatoryUpdateOverlay;
     private TextView syncStatus;
     private TextView updateStatus;
     private TextView appVersionStatus;
@@ -87,13 +105,22 @@ public final class MainActivity extends Activity {
     private final PcmAudioRecorder recorder = new PcmAudioRecorder();
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private final AtomicBoolean finishingRecording = new AtomicBoolean(false);
+    private final AtomicLong dialogueInputGeneration = new AtomicLong();
+    private final AtomicLong destinationTaskSequence = new AtomicLong();
+    private volatile long activeDialogueInputGeneration;
+    private volatile long activeDestinationTaskId;
     private final DestinationConversation conversation = new DestinationConversation();
+    private final RejectedPlaceRegistry rejectedPlaces = new RejectedPlaceRegistry();
+    private final AssistantDialogueMemory dialogueMemory = new AssistantDialogueMemory();
+    private final AssistantFlowGuard destinationFlowGuard = new AssistantFlowGuard();
     private TextToSpeech speech;
     private boolean speechReady;
-    private int invalidChoiceCount;
-    private String lastTranscript = "";
+    private final AtomicLong speechGeneration = new AtomicLong();
+    private MediaPlayer clovaPlayer;
+    private File clovaAudioFile;
+    private volatile long clovaVoiceRetryAfterMillis;
     private volatile String destinationRequest = "";
-    private final Runnable maxRecordingTime = () -> finishVoiceInput();
+    private final Runnable maxRecordingTime = this::finishVoiceInput;
 
     private final Runnable syncTick = new Runnable() {
         @Override public void run() {
@@ -119,7 +146,7 @@ public final class MainActivity extends Activity {
         buildUi();
         speech = new TextToSpeech(this, status -> {
             speechReady = status == TextToSpeech.SUCCESS;
-            if (speechReady) speech.setLanguage(Locale.KOREAN);
+            if (speechReady && speech != null) speech.setLanguage(Locale.KOREAN);
         });
         if (!moduleFailure.isEmpty()) {
             showSync("기본 모듈 확인 필요: " + moduleFailure);
@@ -132,6 +159,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        syncMandatoryUpdateGate();
         if (moduleFailure.isEmpty()) {
             handler.removeCallbacks(syncTick);
             handler.post(syncTick);
@@ -150,11 +178,15 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         recorder.cancel();
+        dialogueMemory.clear();
+        stopSpeechPlayback();
         if (speech != null) {
             speech.stop();
             speech.shutdown();
         }
         worker.shutdown();
+        assistantWorker.shutdownNow();
+        voiceWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -170,11 +202,11 @@ public final class MainActivity extends Activity {
                     android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                             | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         }
-        FrameLayout screen = new FrameLayout(this);
+        screen = new FrameLayout(this);
         screen.setBackgroundColor(0xffffffff);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(22), dp(2), dp(22), dp(12));
+        root.setPadding(dp(22), dp(4), dp(22), dp(14));
 
         FrameLayout header = new FrameLayout(this);
         LinearLayout brand = new LinearLayout(this);
@@ -182,7 +214,7 @@ public final class MainActivity extends Activity {
         brand.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("MA");
-        title.setTextSize(38);
+        title.setTextSize(40);
         title.setTextColor(0xff102a2e);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
@@ -193,14 +225,13 @@ public final class MainActivity extends Activity {
         subtitle.setTextSize(18);
         subtitle.setTextColor(0xff718087);
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-2, -2);
-        subtitleParams.topMargin = dp(2);
+        subtitleParams.topMargin = dp(4);
         brand.addView(subtitle, subtitleParams);
-        FrameLayout.LayoutParams brandParams = new FrameLayout.LayoutParams(-1, dp(136), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        header.addView(brand, brandParams);
+        header.addView(brand, new FrameLayout.LayoutParams(-1, dp(136), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         Button settingsButton = new Button(this);
         settingsButton.setText("⚙");
-        settingsButton.setTextSize(30);
+        settingsButton.setTextSize(29);
         settingsButton.setTextColor(0xff718087);
         settingsButton.setAllCaps(false);
         settingsButton.setMinWidth(dp(48));
@@ -208,14 +239,11 @@ public final class MainActivity extends Activity {
         settingsButton.setPadding(0, 0, 0, 0);
         settingsButton.setBackgroundColor(0x00000000);
         settingsButton.setContentDescription("설정");
-        settingsButton.setTranslationY(-dp(6));
         settingsButton.setOnClickListener(v -> showSettings());
-        FrameLayout.LayoutParams settingsParams = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP | Gravity.END);
-        header.addView(settingsButton, settingsParams);
+        header.addView(settingsButton, new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.TOP | Gravity.END));
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(146)));
 
-        Space topSpace = new Space(this);
-        root.addView(topSpace, new LinearLayout.LayoutParams(1, 0, 0.95f));
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 0.95f));
         microphoneButton = new Button(this);
         microphoneButton.setText("말하기");
         microphoneButton.setTextSize(25);
@@ -230,7 +258,7 @@ public final class MainActivity extends Activity {
         micBackground.setColor(0xff07877d);
         micBackground.setCornerRadius(dp(64));
         microphoneButton.setBackground(micBackground);
-        microphoneButton.setContentDescription("누르고 말하기. 손가락을 떼면 음성 전송을 마칩니다.");
+        microphoneButton.setContentDescription("누르고 말하기. 손가락을 떼면 음성을 보냅니다.");
         microphoneButton.setOnClickListener(v -> { });
         microphoneButton.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -252,20 +280,19 @@ public final class MainActivity extends Activity {
         root.addView(microphoneButton, micParams);
 
         conversationStatus = new TextView(this);
-        conversationStatus.setTextSize(17);
+        conversationStatus.setTextSize(18);
         conversationStatus.setTextColor(0xff41535b);
         conversationStatus.setGravity(Gravity.CENTER);
+        conversationStatus.setMaxLines(4);
         conversationStatus.setVisibility(View.GONE);
         LinearLayout.LayoutParams conversationParams = new LinearLayout.LayoutParams(-1, -2);
         conversationParams.topMargin = dp(14);
         root.addView(conversationStatus, conversationParams);
+        root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1.3f));
 
-        root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1.45f));
-        LinearLayout taxiRow = new LinearLayout(this);
-        taxiRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         Button taxi = new Button(this);
         taxi.setText("🚕");
-        taxi.setTextSize(23);
+        taxi.setTextSize(21);
         taxi.setAllCaps(false);
         taxi.setMinWidth(0);
         taxi.setMinHeight(0);
@@ -273,15 +300,10 @@ public final class MainActivity extends Activity {
         taxi.setBackgroundColor(0x00000000);
         taxi.setContentDescription("택시 호출");
         taxi.setOnClickListener(v -> openKakaoTaxi());
-        taxiRow.addView(taxi, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        root.addView(taxiRow, new LinearLayout.LayoutParams(-1, dp(52)));
-
-        syncStatus = statusText();
-        updateStatus = statusText();
-        appVersionStatus = statusText();
-        appVersionStatus.setText(installedVersionText());
         screen.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        screen.addView(taxi, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END));
         setContentView(screen);
+        syncMandatoryUpdateGate();
     }
 
     private TextView statusText() {
@@ -322,16 +344,16 @@ public final class MainActivity extends Activity {
     }
 
     private void showLocalSyncState() {
-        if (settings.serverUrl().trim().isEmpty()) {
-            showSync("이 기기에 앱 자료를 저장합니다. 다른 기기 동기화는 서버 설정 후 사용할 수 있습니다.");
+        if (settings.repository().trim().isEmpty() || settings.githubToken().trim().isEmpty()) {
+            showSync("\ube44\uacf5\uac1c GitHub \uc800\uc7a5\uc18c\uc640 \uc778\uc99d\uc744 \uc124\uc815\ud558\uba74 \uc5ec\ub7ec \uae30\uae30\uc5d0\uc11c \ub3d9\uae30\ud654\ub429\ub2c8\ub2e4.");
         } else {
-            showSync("AutoSync 서버 연결을 확인하고 있습니다.");
+            showSync("GitHub \uc628\ub77c\uc778 \uc800\uc7a5\uc18c \uc5f0\uacb0\uc744 \ud655\uc778\ud558\uace0 \uc788\uc2b5\ub2c8\ub2e4.");
         }
     }
 
     private void runSync() {
         if (!moduleFailure.isEmpty()) return;
-        if (settings.serverUrl().trim().isEmpty()) {
+        if (settings.repository().trim().isEmpty() || settings.githubToken().trim().isEmpty()) {
             showLocalSyncState();
             return;
         }
@@ -364,23 +386,33 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void runUpdateCheck() {
-        if (!moduleFailure.isEmpty() || !updateRunning.compareAndSet(false, true)) return;
+    private void runUpdateCheck() { runUpdateCheck(false); }
+
+    private void runUpdateCheck(boolean userRequested) {
+        if (!moduleFailure.isEmpty()) return;
         if (!settings.pendingUpdatePath().isEmpty()) {
-            updateRunning.set(false);
+            syncMandatoryUpdateGate();
+            if (userRequested && settings.pendingUpdateInstallAttempted()) {
+                settings.resetPendingUpdateInstallAttempted();
+                settings.clearPendingUpdateAwaitingPermission();
+            }
             if (settings.pendingUpdateAwaitingPermission()) {
-                if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) {
-                    settings.resetPendingUpdateInstallAttempted();
-                    applyUpdate();
-                } else {
-                    showUpdate("업데이트 설치 권한이 필요합니다.");
+                if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                    // Android may return to the app without granting this permission.
+                    // Do not reopen Settings on every 10-minute poll; the visible
+                    // mandatory-update action remains available for an explicit retry.
+                    if (userRequested) applyUpdate();
+                    else showUpdate("Android의 업데이트 설치 허용이 필요합니다.");
+                    return;
                 }
-                return;
+                settings.clearPendingUpdateAwaitingPermission();
+                settings.resetPendingUpdateInstallAttempted();
             }
             if (!settings.pendingUpdateInstallAttempted()) applyUpdate();
-            else showUpdate("업데이트 설치 대기 중 · " + installedVersionText());
+            else showUpdate("업데이트 설치 요청 중 · " + settings.pendingUpdateVersionName());
             return;
         }
+        if (!updateRunning.compareAndSet(false, true)) return;
         try {
             worker.execute(() -> {
                 AutoUpdateModule.Result result = null;
@@ -398,22 +430,13 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     if (error != null) showUpdate(error);
                     else if (completed != null) {
+                        String candidate = completed.versionCode > 0
+                                ? " · 새 버전 " + (completed.versionName.isEmpty() ? "확인됨" : completed.versionName)
+                                  + " (" + completed.versionCode + ")" : "";
+                        showUpdate("현재 " + installedVersionText() + candidate + " · " + completed.message);
                         if ("update-ready".equals(completed.status)) {
-                            showUpdate("새 버전 " + formatVersion(completed.versionName, completed.versionCode) + " 설치를 시작합니다.");
+                            syncMandatoryUpdateGate();
                             applyUpdate();
-                        } else if ("up-to-date".equals(completed.status)) {
-                            long installedCode = installedVersionCodeForUi();
-                            if (completed.versionCode == installedCode) {
-                                showUpdate("최신 버전입니다.");
-                            } else if (completed.versionCode < installedCode) {
-                                showUpdate("현재 설치 버전이 배포 버전 "
-                                        + formatVersion(completed.versionName, completed.versionCode)
-                                        + "보다 새 버전입니다.");
-                            } else {
-                                showUpdate("현재 " + installedVersionText() + " · " + completed.message);
-                            }
-                        } else {
-                            showUpdate(completed.message);
                         }
                     }
                 });
@@ -426,38 +449,179 @@ public final class MainActivity extends Activity {
     private void applyUpdate() {
         AutoUpdateModule.Result result = autoupdate.installPending(this);
         showUpdate("AutoUpdate · " + result.message);
+        syncMandatoryUpdateGate();
         if ("needs-permission".equals(result.status)) {
             Toast.makeText(this, "설치 권한을 허용한 뒤 다시 업데이트를 확인하세요.", Toast.LENGTH_LONG).show();
         }
     }
 
-    private void startVoiceInput() {
-        if (recording.get() || finishingRecording.get()) return;
-        if (conversation.expirePendingDestinationIfStale() || conversation.state() == DestinationConversation.State.HANDED_OFF) {
-            destinationRequest = "";
-            conversation.reset();
-        }
-        if (conversation.state() == DestinationConversation.State.SEARCHING) {
-            showConversation("목적지를 찾고 있어요. 잠시 기다려 주세요.");
+    private void syncMandatoryUpdateGate() {
+        if (screen == null || settings == null) return;
+        boolean required = settings.pendingUpdateMandatory() && !settings.pendingUpdatePath().isEmpty();
+        if (!required) {
+            if (mandatoryUpdateOverlay != null) {
+                screen.removeView(mandatoryUpdateOverlay);
+                mandatoryUpdateOverlay = null;
+            }
             return;
         }
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (mandatoryUpdateOverlay != null) return;
+        mandatoryUpdateOverlay = new FrameLayout(this);
+        mandatoryUpdateOverlay.setBackgroundColor(0xffffffff);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setPadding(dp(28), dp(24), dp(28), dp(24));
+        TextView title = new TextView(this);
+        title.setText("긴급패치가 필요합니다");
+        title.setTextSize(26);
+        title.setTypeface(null, 1);
+        title.setTextColor(0xff102a2e);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        TextView detail = new TextView(this);
+        String detailText = AppIdentity.APP_NAME + "을 계속 사용하기 전에 "
+                + settings.pendingUpdateVersionName() + " 긴급패치를 설치해야 합니다. "
+                + "Android가 설치 확인을 요청하면 화면의 안내를 따라 주세요.";
+        String emergencyMessage = settings.pendingUpdateMessage();
+        if (!emergencyMessage.isEmpty()) detailText += "\n\n" + emergencyMessage;
+        detail.setText(detailText);
+        detail.setTextSize(18);
+        detail.setTextColor(0xff41535b);
+        detail.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = dp(20);
+        panel.addView(detail, detailParams);
+        Button retry = actionButton("긴급패치 적용");
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(-1, -2);
+        retryParams.topMargin = dp(28);
+        panel.addView(retry, retryParams);
+        retry.setOnClickListener(v -> {
+            settings.clearPendingUpdateAwaitingPermission();
+            settings.resetPendingUpdateInstallAttempted();
+            applyUpdate();
+        });
+        mandatoryUpdateOverlay.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+        Button rollback = actionButton("버전 롤백");
+        LinearLayout.LayoutParams rollbackParams = new LinearLayout.LayoutParams(-1, -2);
+        rollbackParams.topMargin = dp(12);
+        panel.addView(rollback, rollbackParams);
+        rollback.setOnClickListener(v -> showRollbackVersions());
+        screen.addView(mandatoryUpdateOverlay, new FrameLayout.LayoutParams(-1, -1));
+        mandatoryUpdateOverlay.bringToFront();
+    }
+
+    private void showRollbackVersions() {
+        if (!settings.pendingUpdatePath().isEmpty() && !settings.pendingUpdateMandatory()) {
+            Toast.makeText(this, "현재 준비된 업데이트를 먼저 마쳐 주세요.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            worker.execute(() -> {
+                AutoUpdateModule.RollbackCatalog catalog = null;
+                String failure = null;
+                try { catalog = autoupdate.getRollbackCatalog(); }
+                catch (Exception e) { failure = "롤백 목록을 불러오지 못했습니다. 인터넷 연결을 확인하세요."; }
+                AutoUpdateModule.RollbackCatalog found = catalog;
+                String error = failure;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (error != null) {
+                        showUpdate(error);
+                        Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+                    } else if (found == null || found.versions.isEmpty()) {
+                        Toast.makeText(this, "롤백할 수 있는 버전이 없습니다.", Toast.LENGTH_LONG).show();
+                    } else {
+                        String[] labels = new String[found.versions.size()];
+                        for (int i = 0; i < labels.length; i++) {
+                            AutoUpdateModule.RollbackVersion version = found.versions.get(i);
+                            labels[i] = (version.stable ? "★ 안정 버전 · " : "")
+                            + version.versionName + " · 롤백 설치 번호 " + version.installVersionCode;
+                        }
+                        new AlertDialog.Builder(this).setTitle("롤백할 버전 선택")
+                                .setItems(labels, (dialog, which) -> confirmRollback(found.versions.get(which)))
+                                .setNegativeButton("취소", null).show();
+                    }
+                });
+            });
+        } catch (RejectedExecutionException e) {
+            Toast.makeText(this, "롤백 목록을 불러오지 못했습니다.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmRollback(AutoUpdateModule.RollbackVersion version) {
+        String label = (version.stable ? "★ 안정 버전 · " : "") + version.versionName;
+        new AlertDialog.Builder(this).setTitle("이 버전으로 롤백할까요?")
+                .setMessage(label + "을(를) 롤백합니다.")
+                .setPositiveButton("롤백", (dialog, which) -> startRollback(version))
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void startRollback(AutoUpdateModule.RollbackVersion version) {
+        if (!updateRunning.compareAndSet(false, true)) return;
+        try {
+            worker.execute(() -> {
+                AutoUpdateModule.Result result = autoupdate.checkAndDownloadRollback(version);
+                handler.post(() -> {
+                    updateRunning.set(false);
+                    if (isFinishing() || isDestroyed()) return;
+                    showUpdate("AutoUpdate · " + result.message);
+                    if ("update-ready".equals(result.status)) applyUpdate();
+                    else Toast.makeText(this, result.message, Toast.LENGTH_LONG).show();
+                });
+            });
+        } catch (RejectedExecutionException e) {
+            updateRunning.set(false);
+            Toast.makeText(this, "롤백 작업을 시작하지 못했습니다.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startVoiceInput() {
+        cancelSpeechOutput();
+        if (recording.get() || finishingRecording.get()) return;
+        // A new spoken request takes priority over a slow answer for the previous one.
+        destinationFlowGuard.invalidateIf(
+                () -> conversation.state() == DestinationConversation.State.SEARCHING,
+                () -> {
+                    conversation.reset();
+                    destinationRequest = "";
+                    activeDestinationTaskId = 0L;
+                    rejectedPlaces.clear();
+                    dialogueMemory.clear();
+                });
+        if (conversation.expirePendingDestinationIfStale()
+                || conversation.state() == DestinationConversation.State.HANDED_OFF) {
+            destinationRequest = "";
+            activeDestinationTaskId = 0L;
+            rejectedPlaces.clear();
+            conversation.reset();
+            dialogueMemory.clear();
+        }
+        if (!assistantKeysConfigured()) {
+            showConversation("설정에서 Gemini API 키와 NAVER API HUB 장소 검색 키를 입력해 주세요.");
+            showSettings();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
-            showConversation("마이크 권한을 허용한 뒤 말하기를 다시 눌러 주세요.");
+            showConversation("마이크 권한을 허용한 뒤 말하기 버튼을 다시 눌러 주세요.");
             return;
         }
         try {
             finishingRecording.set(false);
             recorder.start();
+            activeDialogueInputGeneration = dialogueInputGeneration.incrementAndGet();
             recording.set(true);
-            microphoneButton.setText("●   듣고 있어요");
-            showConversation("말씀하시는 동안만 듣습니다. 손을 떼면 전송합니다.");
+            microphoneButton.setText("듣는 중…");
+            showConversation("말씀하시는 동안만 듣습니다. 다 말한 뒤 손을 떼세요.");
             handler.removeCallbacks(maxRecordingTime);
             handler.postDelayed(maxRecordingTime, PcmAudioRecorder.MAX_SECONDS * 1000L);
         } catch (Exception e) {
             recording.set(false);
-            showConversation(e.getMessage() == null ? "마이크를 시작하지 못했습니다." : e.getMessage());
-            speak(showedConversation());
+            String message = e.getMessage() == null ? "마이크를 시작하지 못했습니다." : e.getMessage();
+            showConversation(message);
+            speak(message);
         }
     }
 
@@ -469,30 +633,26 @@ public final class MainActivity extends Activity {
         }
         handler.removeCallbacks(maxRecordingTime);
         if (microphoneButton != null) microphoneButton.setText("말하기");
-        showConversation("말씀을 확인하고 있어요.");
-        // Stop microphone capture on the release event itself, even if network work is queued.
+        showConversation("말씀을 이해하고 있어요.");
         recorder.stopCapture();
+        long inputGeneration = activeDialogueInputGeneration;
+        String previousRequest = destinationRequest;
+        PlaceCandidate pendingCandidate = conversation.state() == DestinationConversation.State.AWAITING_CONFIRMATION
+                ? conversation.candidate() : null;
+        List<AssistantDialogueMemory.Turn> priorTurns = dialogueMemory.snapshot();
         try {
-            worker.execute(() -> {
+            assistantWorker.execute(() -> {
                 try {
-                    if (settings.naverApiKeyId().trim().isEmpty() || settings.naverApiKey().trim().isEmpty()) {
-                        handler.post(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            sayAndShow("설정에서 NAVER 음성·검색 키와 CLOVA Studio 키를 먼저 입력해 주세요.");
-                            showSettings();
-                        });
-                        return;
-                    }
                     byte[] wav = recorder.stopAndGetWav();
-                    String transcript = new ClovaSpeechClient().transcribe(wav,
-                            settings.naverApiKeyId(), settings.naverApiKey());
-                    lastTranscript = transcript;
-                    handler.post(() -> {
-                        if (!isFinishing() && !isDestroyed()) showConversation("들었어요: " + transcript);
-                    });
-                    handleTranscript(transcript);
+                    GeminiAssistantClient.VoiceUnderstanding turn = new GeminiAssistantClient(
+                            settings.geminiApiKey()).understandAudio(previousRequest, pendingCandidate, wav, priorTurns);
+                    if (isCurrentDialogueInput(inputGeneration))
+                        handleTranscript(turn.transcript, inputGeneration, turn.confirmationIntent, turn.interpretation);
                 } catch (Exception e) {
-                    postConversation(messageForVoiceError(e));
+                    if (!isCurrentDialogueInput(inputGeneration)) return;
+                    String message = messageForAssistantError(e);
+                    postConversation(message);
+                    speak(message);
                 } finally {
                     finishingRecording.set(false);
                 }
@@ -500,7 +660,7 @@ public final class MainActivity extends Activity {
         } catch (RejectedExecutionException e) {
             finishingRecording.set(false);
             recorder.cancel();
-            showConversation("음성을 처리할 수 없습니다. 다시 시도해 주세요.");
+            sayAndShow("음성을 처리할 수 없습니다. 다시 시도해 주세요.");
         }
     }
 
@@ -522,39 +682,81 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void handleTranscript(String transcript) {
-        if (conversation.expirePendingDestinationIfStale()) destinationRequest = "";
+    private void handleTranscript(String transcript, long inputGeneration) {
+        handleTranscript(transcript, inputGeneration, null, null);
+    }
+
+    private void handleTranscript(String transcript, long inputGeneration,
+                                  String audioConfirmationIntent,
+                                  GeminiAssistantClient.Interpretation audioInterpretation) {
+        if (!isCurrentDialogueInput(inputGeneration)) return;
+        if (conversation.expirePendingDestinationIfStale()) {
+            destinationRequest = "";
+            activeDestinationTaskId = 0L;
+            rejectedPlaces.clear();
+            dialogueMemory.clear();
+        }
         if (transcript == null || transcript.trim().isEmpty()) {
-            postConversation("말씀을 알아듣지 못했어요. 다시 말씀해 주세요.");
-            speak("말씀을 알아듣지 못했어요. 다시 말씀해 주세요.");
+            sayAndShow("말씀을 알아듣지 못했어요. 다시 말씀해 주세요.");
             return;
         }
+        if (DestinationConversation.isExplicitStop(transcript)
+                && (conversation.state() != DestinationConversation.State.IDLE || !destinationRequest.isEmpty())) {
+            conversation.reset();
+            destinationRequest = "";
+            activeDestinationTaskId = 0L;
+            dialogueMemory.clear();
+            rejectedPlaces.clear();
+            sayAndShow("알겠습니다. 목적지 찾기를 끝냈어요. 길찾기는 시작하지 않았습니다.");
+            return;
+        }
+        List<AssistantDialogueMemory.Turn> priorTurns = dialogueMemory.snapshot();
+        dialogueMemory.addUser(transcript);
         if (conversation.state() == DestinationConversation.State.AWAITING_CONFIRMATION) {
+            PlaceCandidate candidateBeingConfirmed = conversation.candidate();
             DestinationConversation.Reply reply = conversation.replyToConfirmation(transcript);
             if (reply == DestinationConversation.Reply.UNCLEAR && assistantKeysConfigured()) {
-                PlaceCandidate pending = conversation.candidate();
+                if (audioConfirmationIntent != null && !audioConfirmationIntent.isEmpty()) {
+                    reply = conversation.applyAssistantConfirmation(audioConfirmationIntent, transcript);
+                } else {
+                PlaceCandidate pending = candidateBeingConfirmed;
                 try {
-                    String intent = new ClovaStudioClient(settings.clovaApiKey())
-                            .classifyConfirmation(destinationRequest, pending, transcript);
-                    if (!"unclear".equals(intent)) reply = conversation.applyAssistantConfirmation(intent);
+                    String intent = new GeminiAssistantClient(settings.geminiApiKey())
+                                .classifyConfirmation(destinationRequest, pending, transcript, priorTurns);
+                        if (!isCurrentDialogueInput(inputGeneration)) return;
+                        reply = conversation.applyAssistantConfirmation(intent, transcript);
                 } catch (Exception e) {
-                    sayAndShow("말씀을 판단하지 못했어요. 가려는 곳이면 네, 안내해 주세요라고 말씀해 주세요. 다른 곳이면 찾으시는 곳을 말씀해 주세요.");
+                    if (!isCurrentDialogueInput(inputGeneration)) return;
+                    sayAndShow("말씀을 판단하지 못했어요. 다시 한 번 말씀해 주세요.");
                     return;
+                }
                 }
             }
             if (reply == DestinationConversation.Reply.YES) {
-                handler.post(this::openConfirmedTransitRoute);
+                handler.post(() -> {
+                    if (isCurrentDialogueInput(inputGeneration)) openConfirmedTransitRoute();
+                });
             } else if (reply == DestinationConversation.Reply.NO) {
+                rejectedPlaces.reject(activeDestinationTaskId, destinationRequest, candidateBeingConfirmed);
+                sayAndShow("알겠습니다. 이 후보는 제외할게요. 길찾기는 시작하지 않았어요. 원하시면 같은 조건에서 다른 곳을 찾아드릴게요.");
+            } else if (reply == DestinationConversation.Reply.CANCELLED) {
                 destinationRequest = "";
-                sayAndShow("알겠습니다. 가고 싶은 곳을 다시 말씀해 주세요.");
+                activeDestinationTaskId = 0L;
+                dialogueMemory.clear();
+                rejectedPlaces.clear();
+                sayAndShow("알겠습니다. 목적지 찾기를 끝냈어요. 길찾기는 시작하지 않았습니다.");
             } else if (reply == DestinationConversation.Reply.CORRECTION) {
-                sayAndShow("알겠습니다. 말씀하신 새 목적지를 찾을게요.");
-                searchDestination(transcript, destinationRequest);
+                rejectedPlaces.reject(activeDestinationTaskId, destinationRequest, candidateBeingConfirmed);
+                sayAndShow("알겠습니다. 말씀하신 새 조건으로 다시 찾을게요.");
+                searchDestination(transcript, destinationRequest, priorTurns, inputGeneration);
             } else if (reply == DestinationConversation.Reply.ABORTED) {
                 destinationRequest = "";
-                sayAndShow("이번 목적지는 취소할게요. 다시 말씀해 주세요.");
+                activeDestinationTaskId = 0L;
+                rejectedPlaces.clear();
+                dialogueMemory.clear();
+                sayAndShow("죄송해요. 목적지를 확인하지 못했어요. 길찾기는 시작하지 않았습니다. 원하시는 목적지를 다시 말씀해 주세요.");
             } else {
-                sayAndShow("맞으면 네, 다른 곳이면 찾으시는 곳을 다시 말씀해 주세요.");
+                sayAndShow("가려는 곳이면 네, 다른 곳이면 새로 말씀해 주세요.");
             }
             return;
         }
@@ -571,95 +773,148 @@ public final class MainActivity extends Activity {
                 showPlaceConfirmation(conversation.candidate(), confirmation);
                 return;
             }
-            // Natural corrections such as “전문의 있는 곳” refine the active destination
-            // with HyperCLOVA and a fresh NAVER search instead of trapping the user in a menu.
-            searchDestination(transcript, destinationRequest);
+            searchDestination(transcript, destinationRequest, priorTurns, inputGeneration, audioInterpretation);
             return;
         }
-        searchDestination(transcript);
+        searchDestination(transcript, destinationRequest, priorTurns, inputGeneration, audioInterpretation);
     }
 
-    private void searchDestination(String transcript) {
-        searchDestination(transcript, destinationRequest);
+    private void searchDestination(String transcript, String previousRequest,
+                                   List<AssistantDialogueMemory.Turn> priorTurns,
+                                   long inputGeneration) {
+        searchDestination(transcript, previousRequest, priorTurns, inputGeneration, null);
     }
 
-    private void searchDestination(String transcript, String previousRequest) {
+    private void searchDestination(String transcript, String previousRequest,
+                                   List<AssistantDialogueMemory.Turn> priorTurns,
+                                   long inputGeneration,
+                                   GeminiAssistantClient.Interpretation audioInterpretation) {
         String context = previousRequest == null ? "" : previousRequest.trim();
         String utterance = transcript == null ? "" : transcript.trim();
-        destinationRequest = DestinationContext.combine(context, utterance);
-        String completeRequest = destinationRequest;
-        conversation.beginSearch();
-        invalidChoiceCount = 0;
-        if (settings.clovaApiKey().trim().isEmpty()
-                || settings.naverApiKeyId().trim().isEmpty()
-                || settings.naverApiKey().trim().isEmpty()) {
-            postConversation("설정에서 NAVER 음성·검색 키와 CLOVA Studio 키를 한 번 입력해 주세요.");
-            speak("설정에서 네이버 음성 인식, 네이버 검색, 클로바 스튜디오 키를 입력해 주세요.");
+        String completeRequest = DestinationContext.combine(context, utterance);
+        long flowGeneration = destinationFlowGuard.begin(() -> {
+            destinationRequest = completeRequest;
+            conversation.beginSearch();
+        });
+        if (!assistantKeysConfigured()) {
+            postConversation("설정에서 Gemini API 키와 NAVER API HUB 장소 검색 키를 입력해 주세요.");
             handler.post(this::showSettings);
             return;
         }
-        postConversation("말씀하신 뜻을 이해하고 주변 장소를 찾고 있어요.");
+        postConversation("말씀하신 뜻과 장소를 확인하고 있어요.");
         try {
-            worker.execute(() -> {
+            assistantWorker.execute(() -> {
                 try {
-                    ClovaStudioClient clova = new ClovaStudioClient(settings.clovaApiKey());
-                    ClovaStudioClient.Interpretation interpreted = clova.interpret(context, utterance);
+                    GeminiAssistantClient gemini = new GeminiAssistantClient(settings.geminiApiKey());
+                    GeminiAssistantClient.Interpretation interpreted = audioInterpretation == null
+                            ? gemini.interpret(context, utterance, priorTurns) : audioInterpretation;
+                    String flowContext = "new".equals(interpreted.requestAction) ? "" : context;
+                    String resolvedRequest = NaverPlaceRelevance.resolveActiveRequest(
+                            flowContext, utterance, interpreted.resolvedRequest);
+                    long requestId = activeDestinationTaskId;
+                    if (!"conversation".equals(interpreted.kind)
+                            && (requestId <= 0L || context.isEmpty() || "new".equals(interpreted.requestAction))) {
+                        requestId = destinationTaskSequence.incrementAndGet();
+                    }
+                    final long taskId = requestId;
                     if (!"search".equals(interpreted.kind)) {
-                        conversation.reset();
                         String message = interpreted.reply.isEmpty()
                                 ? "어느 동네에서 어떤 장소를 찾을지 말씀해 주세요." : interpreted.reply;
-                        postConversation(message);
-                        speak(message);
+                        finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                            conversation.reset();
+                            destinationRequest = "clarify".equals(interpreted.kind)
+                                    ? resolvedRequest : "";
+                            activeDestinationTaskId = "clarify".equals(interpreted.kind) ? taskId : 0L;
+                            if (!"clarify".equals(interpreted.kind)) rejectedPlaces.clear();
+                            sayAndShow(message);
+                        });
                         return;
                     }
-                    String preflightIssue = NaverPlaceRelevance.preflight(completeRequest, interpreted.searchQuery);
-                    if (!preflightIssue.isEmpty()) {
-                        conversation.reset();
-                        if (!"area-required".equals(preflightIssue)) destinationRequest = "";
-                        sayAndShow(messageForUnverifiedPlace(preflightIssue));
+                    String searchQuery = NaverPlaceRelevance.resolveSearchQuery(
+                            flowContext, utterance, resolvedRequest, interpreted.searchQuery);
+                    String issue = NaverPlaceRelevance.preflight(
+                            resolvedRequest, searchQuery, utterance, flowContext);
+                    if (!issue.isEmpty()) {
+                        String message = messageForUnverifiedPlace(issue);
+                        finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                            conversation.reset();
+                            destinationRequest = resolvedRequest;
+                            activeDestinationTaskId = taskId;
+                            sayAndShow(message);
+                        });
                         return;
                     }
-                    NaverPlaceSearchClient search = new NaverPlaceSearchClient();
-                    List<PlaceCandidate> places = search.search(interpreted.searchQuery,
-                            settings.naverApiKeyId(), settings.naverApiKey());
+                    List<PlaceCandidate> searchResults = new NaverPlaceSearchClient().search(
+                            searchQuery, settings.naverApiKeyId(), settings.naverApiKey());
+                    List<PlaceCandidate> places = rejectedPlaces.exclude(taskId, resolvedRequest, searchResults);
                     if (places.isEmpty()) {
-                        conversation.reset();
-                        destinationRequest = "";
-                        sayAndShow("말씀하신 조건에 맞는 장소를 찾지 못했어요. 동네와 장소를 다시 말씀해 주세요.");
+                        finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                            conversation.reset();
+                            destinationRequest = resolvedRequest;
+                            activeDestinationTaskId = taskId;
+                            String message = searchResults.isEmpty()
+                                    ? "말씀하신 조건에 맞는 장소를 찾지 못했어요. 동네와 장소를 다시 말씀해 주세요."
+                                    : "이미 확인한 후보만 남아 있어요. 지역이나 장소 조건을 바꿔 말씀해 주세요.";
+                            sayAndShow(message);
+                        });
                         return;
                     }
-                    ClovaStudioClient.Ranking ranking = clova.rank(completeRequest, interpreted.searchQuery, places);
-                    if ("confirm".equals(ranking.action)) {
-                        String question = conversation.confirm(places.get(ranking.index));
-                        showPlaceConfirmation(conversation.candidate(), question);
-                    } else if ("choose".equals(ranking.action) && ranking.eligibleIndexes.size() > 1) {
-                        List<PlaceCandidate> eligiblePlaces = new ArrayList<>();
-                        for (int index : ranking.eligibleIndexes) eligiblePlaces.add(places.get(index));
-                        List<String> options = conversation.offerChoices(eligiblePlaces);
-                        String prompt = "비슷한 곳이 몇 군데 있어요. 번호나 장소 이름을 말씀해 주세요. "
-                                + String.join(". ", options);
-                        sayAndShow(prompt, prompt + "\n" + String.join("\n", conversation.choiceDetails()));
-                    } else {
-                        conversation.reset();
-                        destinationRequest = "";
-                        String message = messageForUnverifiedPlace(ranking.rejectionReason);
-                        sayAndShow(message);
-                    }
+                    GeminiAssistantClient.Ranking ranking = gemini.rank(resolvedRequest,
+                            searchQuery, utterance, places);
+                    finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                        destinationRequest = resolvedRequest;
+                        activeDestinationTaskId = taskId;
+                        if ("confirm".equals(ranking.action)) {
+                            String question = conversation.confirm(places.get(ranking.index));
+                            showPlaceConfirmation(conversation.candidate(), question);
+                        } else if ("choose".equals(ranking.action) && ranking.eligibleIndexes.size() > 1) {
+                            List<PlaceCandidate> eligible = new ArrayList<>();
+                            for (int index : ranking.eligibleIndexes) eligible.add(places.get(index));
+                            List<String> options = conversation.offerChoices(eligible);
+                            String prompt = "비슷한 곳이 몇 군데 있어요. 번호나 장소 이름을 말씀해 주세요. "
+                                    + String.join(". ", options);
+                            sayAndShow(prompt, prompt + "\n" + String.join("\n", conversation.choiceDetails()));
+                        } else {
+                            conversation.reset();
+                            destinationRequest = "";
+                            activeDestinationTaskId = 0L;
+                            rejectedPlaces.clear();
+                            sayAndShow(messageForUnverifiedPlace(ranking.rejectionReason));
+                        }
+                    });
                 } catch (Exception e) {
-                    conversation.reset();
                     String message = messageForAssistantError(e);
-                    postConversation(message);
-                    speak(message);
+                    finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                        conversation.reset();
+                        sayAndShow(message);
+                    });
                 }
             });
         } catch (RejectedExecutionException e) {
-            conversation.reset();
-            sayAndShow("목적지를 찾을 수 없습니다. 잠시 후 다시 말씀해 주세요.");
+            finishDestinationFlow(flowGeneration, inputGeneration, () -> {
+                conversation.reset();
+                sayAndShow("목적지를 찾지 못했어요. 잠시 후 다시 말씀해 주세요.");
+            });
         }
     }
 
+    private boolean isCurrentDestinationFlow(long generation) {
+        return destinationFlowGuard.isCurrent(generation) && !isFinishing() && !isDestroyed();
+    }
+
+    private boolean isCurrentDialogueInput(long generation) {
+        return generation == dialogueInputGeneration.get() && !isFinishing() && !isDestroyed();
+    }
+
+    private boolean finishDestinationFlow(long generation, long inputGeneration, Runnable action) {
+        if (!isCurrentDialogueInput(inputGeneration)) return false;
+        return destinationFlowGuard.applyIfCurrent(generation, () -> {
+            if (isCurrentDialogueInput(inputGeneration)) action.run();
+        });
+    }
+
     private boolean assistantKeysConfigured() {
-        return !settings.clovaApiKey().trim().isEmpty()
+        return !settings.geminiApiKey().trim().isEmpty()
                 && !settings.naverApiKeyId().trim().isEmpty()
                 && !settings.naverApiKey().trim().isEmpty();
     }
@@ -671,21 +926,53 @@ public final class MainActivity extends Activity {
             sayAndShow("확인한 목적지가 없습니다. 다시 말씀해 주세요.");
             return;
         }
+        if (!isNaverMapsInstalled()) {
+            conversation.reset();
+            openNaverMapsStore();
+            sayAndShow("네이버 지도 앱이 없어 길찾기를 열지 못했어요. 설치한 뒤 다시 말씀해 주세요.");
+            return;
+        }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, NaverMapLink.publicTransit(destination));
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.setPackage("com.nhn.android.nmap");
+            if (getPackageManager().queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()) {
+                conversation.reset();
+                sayAndShow("네이버 지도에서 대중교통 길찾기를 열지 못했어요. 앱을 업데이트한 뒤 다시 시도해 주세요.");
+                return;
+            }
             startActivity(intent);
             conversation.markHandedOff();
             destinationRequest = "";
-            sayAndShow(destination.name + " 대중교통 경로를 네이버 지도에서 열었어요.");
+            activeDestinationTaskId = 0L;
+            rejectedPlaces.clear();
+            sayAndShow(destination.name + " 대중교통 길찾기를 네이버 지도로 보냈어요. 경로 화면을 확인해 주세요.");
+            dialogueMemory.clear();
         } catch (Exception e) {
             conversation.reset();
+            sayAndShow("네이버 지도로 길찾기를 보내지 못했어요. 앱을 확인한 뒤 다시 시도해 주세요.");
+        }
+    }
+
+    private boolean isNaverMapsInstalled() {
+        try {
+            getPackageManager().getPackageInfo("com.nhn.android.nmap", 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
+    private void openNaverMapsStore() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("market://details?id=com.nhn.android.nmap")));
+        } catch (Exception noMarketApp) {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("market://details?id=com.nhn.android.nmap")));
-                sayAndShow("네이버 지도를 설치해야 대중교통 경로를 열 수 있어요.");
-            } catch (Exception ignored) {
-                sayAndShow("네이버 지도 앱을 설치한 뒤 다시 이용해 주세요.");
+                        Uri.parse("https://play.google.com/store/apps/details?id=com.nhn.android.nmap")));
+            } catch (Exception noBrowser) {
+                // The spoken setup prompt remains available if neither store nor browser can open.
             }
         }
     }
@@ -697,7 +984,7 @@ public final class MainActivity extends Activity {
             else startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse("market://details?id=com.kakao.taxi")));
         } catch (Exception e) {
-            showConversation("택시 앱을 열지 못했습니다.");
+            sayAndShow("택시 앱을 열지 못했습니다.");
         }
     }
 
@@ -710,15 +997,9 @@ public final class MainActivity extends Activity {
         return -1;
     }
 
-    private String messageForVoiceError(Exception error) {
-        String message = error.getMessage();
-        if (message == null || message.trim().isEmpty()) return "음성을 처리하지 못했습니다. 다시 시도해 주세요.";
-        return message;
-    }
-
     private String messageForAssistantError(Exception error) {
         String message = error.getMessage();
-        if (message == null || message.trim().isEmpty()) return "AI 또는 네이버 연결을 확인하고 다시 말씀해 주세요.";
+        if (message == null || message.trim().isEmpty()) return "NAVER AI 연결을 확인하고 다시 말씀해 주세요.";
         return message;
     }
 
@@ -728,21 +1009,16 @@ public final class MainActivity extends Activity {
         conversationStatus.setVisibility(View.VISIBLE);
     }
 
-    private String showedConversation() {
-        return conversationStatus == null ? "마이크를 확인해 주세요." : conversationStatus.getText().toString();
-    }
-
     private void postConversation(String message) {
         handler.post(() -> {
             if (!isFinishing() && !isDestroyed()) showConversation(message);
         });
     }
 
-    private void sayAndShow(String message) {
-        sayAndShow(message, message);
-    }
+    private void sayAndShow(String message) { sayAndShow(message, message); }
 
     private void sayAndShow(String spokenMessage, String visibleMessage) {
+        dialogueMemory.addAssistant(spokenMessage);
         postConversation(visibleMessage);
         speak(spokenMessage);
     }
@@ -756,30 +1032,90 @@ public final class MainActivity extends Activity {
     }
 
     private String messageForUnverifiedPlace(String reason) {
-        if ("area-required".equals(reason))
-            return "가까운 곳을 찾으려면 동네가 필요해요. 어느 동네인지 말씀해 주세요.";
+        if ("destination-required".equals(reason))
+            return "동네만 들렸어요. 그 동네에서 병원이나 가게처럼 찾으시는 곳도 말씀해 주세요.";
+        if ("area-required".equals(reason)) return "어느 동네에서 찾을지 말씀해 주세요.";
+        if ("area-clarification-required".equals(reason))
+            return "지역을 정확히 확인할게요. 시와 구를 함께 말씀해 주세요.";
         if ("qualification-unverified".equals(reason))
-            return "검색 정보만으로 전문의 자격을 확인할 수 없어 길 안내를 시작하지 않았어요. 다른 조건이나 병원 이름을 말씀해 주세요.";
+            return "검색 정보만으로 전문의 여부를 확인할 수 없어요. 확인할 수 있는 병원 이름이나 조건을 말씀해 주세요.";
         if ("category-not-verified".equals(reason))
-            return "검색 결과에서 요청하신 진료과를 확인하지 못했어요. 다른 병원 이름이나 동네를 말씀해 주세요.";
+            return "검색 결과에서 말씀하신 진료과를 확인하지 못했어요. 다른 동네나 병원 이름을 말씀해 주세요.";
         if ("area-not-matched".equals(reason))
-            return "말씀하신 동네와 주소가 맞는 곳을 찾지 못했어요. 동네나 장소 이름을 다시 말씀해 주세요.";
-        return "검색 결과에서 요청하신 조건과 맞는 곳을 확인하지 못했어요. 다른 동네나 장소 이름을 말씀해 주세요.";
+            return "검색 결과가 말씀하신 동네와 맞지 않아요. 동네를 다시 말씀해 주세요.";
+        return "검색 결과에서 요청하신 조건에 맞는 장소를 확인하지 못했어요. 다른 이름이나 동네를 말씀해 주세요.";
     }
 
     private void speak(String message) {
-        handler.post(() -> {
-            if (speechReady && speech != null && !isFinishing() && !isDestroyed())
-                speech.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ma-response");
-        });
+        speechGeneration.incrementAndGet();
+        stopSpeechPlayback();
+        speakWithAndroid(message);
+    }
+
+    private void speakWithAndroid(String message) {
+        if (speechReady && speech != null && !isFinishing() && !isDestroyed())
+            speech.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ma-response");
+    }
+
+    private void playClovaSpeech(byte[] audio, String fallbackText, long generation) {
+        stopSpeechPlayback();
+        try {
+            clovaAudioFile = File.createTempFile("ma-voice-", ".mp3", getCacheDir());
+            try (FileOutputStream output = new FileOutputStream(clovaAudioFile)) { output.write(audio); }
+            MediaPlayer player = new MediaPlayer();
+            clovaPlayer = player;
+            player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            player.setDataSource(clovaAudioFile.getAbsolutePath());
+            player.setOnCompletionListener(completed -> stopSpeechPlayback());
+            player.setOnErrorListener((failed, what, extra) -> {
+                boolean shouldFallback = generation == speechGeneration.get();
+                clovaVoiceRetryAfterMillis = System.currentTimeMillis() + 60_000;
+                stopSpeechPlayback();
+                if (shouldFallback) speakWithAndroid(fallbackText);
+                return true;
+            });
+            player.setOnPreparedListener(prepared -> {
+                if (generation == speechGeneration.get() && !isFinishing() && !isDestroyed()) prepared.start();
+                else stopSpeechPlayback();
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            clovaVoiceRetryAfterMillis = System.currentTimeMillis() + 60_000;
+            stopSpeechPlayback();
+            speakWithAndroid(fallbackText);
+        }
+    }
+
+    private void cancelSpeechOutput() {
+        speechGeneration.incrementAndGet();
+        if (Looper.myLooper() == Looper.getMainLooper()) stopSpeechPlayback();
+        else handler.post(this::stopSpeechPlayback);
+    }
+
+    private void stopSpeechPlayback() {
+        if (speech != null) speech.stop();
+        if (clovaPlayer != null) {
+            MediaPlayer player = clovaPlayer;
+            clovaPlayer = null;
+            player.setOnCompletionListener(null);
+            player.setOnErrorListener(null);
+            player.setOnPreparedListener(null);
+            try { if (player.isPlaying()) player.stop(); } catch (IllegalStateException ignored) { }
+            player.release();
+        }
+        if (clovaAudioFile != null) {
+            clovaAudioFile.delete();
+            clovaAudioFile = null;
+        }
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_AUDIO && (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED)) {
+        if (requestCode == REQUEST_AUDIO && (grantResults.length == 0
+                || grantResults[0] != PackageManager.PERMISSION_GRANTED)) {
             sayAndShow("음성 대화를 하려면 마이크 권한이 필요해요. 권한을 허용한 뒤 다시 눌러 주세요.");
         } else if (requestCode == REQUEST_AUDIO) {
-            showConversation("마이크 권한을 허용했어요. 버튼을 누른 채 말씀해 주세요.");
+            sayAndShow("마이크 권한을 허용했어요. 버튼을 누른 채 말씀해 주세요.");
         }
     }
 
@@ -788,125 +1124,121 @@ public final class MainActivity extends Activity {
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(8), dp(18), dp(4));
 
-        EditText clova = field("클로바 AI 키", "",
+        TextView explanation = new TextView(this);
+        explanation.setText("MA \uc790\ub8cc\ub294 H255 \uc11c\ubc84\uac00 \uc544\ub2cc \ube44\uacf5\uac1c GitHub \uc800\uc7a5\uc18c\uc5d0 \uc800\uc7a5\ud569\ub2c8\ub2e4. \uc800\uc7a5\uc18c \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 GitHub \ud1a0\ud070\uc744 \uc800\uc7a5\ud558\uba74 \uc774\ud6c4 \uc790\ub3d9 \ub3d9\uae30\ud654\ud569\ub2c8\ub2e4.");
+        form.addView(explanation);
+
+        TextView assistantHeading = new TextView(this);
+        assistantHeading.setText("MA 음성 대화");
+        assistantHeading.setTextSize(18);
+        assistantHeading.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams assistantHeadingParams = new LinearLayout.LayoutParams(-1, -2);
+        assistantHeadingParams.topMargin = dp(18);
+        form.addView(assistantHeading, assistantHeadingParams);
+        TextView assistantHelp = new TextView(this);
+        boolean naverConfigured = !settings.naverApiKeyId().trim().isEmpty()
+                && !settings.naverApiKey().trim().isEmpty();
+        boolean geminiConfigured = !settings.geminiApiKey().trim().isEmpty();
+        assistantHelp.setText("Gemini: " + (geminiConfigured ? "설정됨" : "설정 필요")
+                + "\nNAVER API HUB 장소 검색: " + (naverConfigured ? "설정됨" : "설정 필요")
+                + "\n음성 녹음은 Gemini에 전송되고, 장소 검색에는 NAVER API HUB를 사용합니다. 비워 둔 항목은 저장된 값을 유지합니다.");
+        form.addView(assistantHelp);
+        TextView voiceHelp = new TextView(this);
+        voiceHelp.setText("음성 답변은 같은 NAVER 키로 CLOVA Voice를 시도하고, 사용할 수 없으면 휴대폰 기본 음성으로 읽습니다.");
+        voiceHelp.setTextSize(14);
+        voiceHelp.setTextColor(0xff52616a);
+        form.addView(voiceHelp);
+        voiceHelp.setVisibility(View.GONE);
+        EditText geminiKey = field("Gemini API key (무료 등급)", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        clova.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        form.addView(clova);
-        EditText naverId = field("네이버 Key ID", "",
+        geminiKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        form.addView(geminiKey);
+        Button getGeminiKey = actionButton("Gemini 무료 API 키 받기");
+        getGeminiKey.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")));
+            } catch (Exception e) {
+                Toast.makeText(this, "브라우저를 열지 못했습니다.", Toast.LENGTH_SHORT).show();
+            }
+        });
+        form.addView(getGeminiKey, actionParams());
+        TextView geminiPrivacy = new TextView(this);
+        geminiPrivacy.setText("무료 등급에는 사용량 제한이 있고, 음성·질문이 Google 서비스 개선에 이용될 수 있습니다.");
+        geminiPrivacy.setTextSize(12);
+        geminiPrivacy.setTextColor(0xff52616a);
+        form.addView(geminiPrivacy);
+        EditText naverId = field("NAVER API HUB Client ID (장소 검색)", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         naverId.setTransformationMethod(PasswordTransformationMethod.getInstance());
         form.addView(naverId);
-        EditText naverKey = field("네이버 API 키", "",
+        EditText naverSecret = field("NAVER API HUB Client Secret", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        naverKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        form.addView(naverKey);
+        naverSecret.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        form.addView(naverSecret);
         CheckBox clearAssistantKeys = new CheckBox(this);
-        clearAssistantKeys.setText("저장된 API 키 삭제");
+        clearAssistantKeys.setText("저장된 MA API 키 삭제");
         form.addView(clearAssistantKeys);
+
+        EditText repository = field("\ube44\uacf5\uac1c AutoSync \uc800\uc7a5\uc18c (owner/repo)", settings.repository(),
+                InputType.TYPE_CLASS_TEXT);
+        form.addView(repository);
+        EditText token = field("GitHub \uc800\uc7a5\uc18c \uc4f0\uae30 \ud1a0\ud070", "",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        form.addView(token);
+        CheckBox clearToken = new CheckBox(this);
+        clearToken.setText("\uc800\uc7a5\ub41c GitHub \uc778\uc99d \uc0ad\uc81c");
+        form.addView(clearToken);
+        EditText update = field("\uc571\ubcc4 AutoUpdate manifest URL (HTTPS)", settings.updateManifestUrl(),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        form.addView(update);
+
         TextView versionInfo = statusText();
         versionInfo.setText("현재 버전 " + installedVersionText());
         form.addView(versionInfo);
-        TextView updateInfo = statusText();
-        updateInfo.setText(updateStatus.getText());
-        settingsUpdateStatus = updateInfo;
-        form.addView(updateInfo);
-        Button checkUpdate = actionButton("업데이트 확인");
-        checkUpdate.setText("최신 버전 확인");
-        checkUpdate.setOnClickListener(v -> {
-            if (!settings.pendingUpdatePath().isEmpty()) {
-                if (settings.pendingUpdateAwaitingPermission()
-                        && Build.VERSION.SDK_INT >= 26
-                        && !getPackageManager().canRequestPackageInstalls()) {
-                    applyUpdate();
-                    return;
-                }
-                settings.resetPendingUpdateInstallAttempted();
-            }
-            runUpdateCheck();
-        });
-        form.addView(checkUpdate);
-        Button rollback = actionButton("이전 버전으로 복구");
+        settingsUpdateStatus = statusText();
+        settingsUpdateStatus.setText("AutoUpdate 상태");
+        form.addView(settingsUpdateStatus);
+        Button checkUpdate = actionButton("최신 버전 확인");
+        checkUpdate.setOnClickListener(v -> runUpdateCheck(true));
+        form.addView(checkUpdate, actionParams());
+        Button rollback = actionButton("버전 롤백");
         rollback.setOnClickListener(v -> showRollbackVersions());
-        form.addView(rollback);
+        form.addView(rollback, actionParams());
+        settingsSyncStatus = statusText();
+        settingsSyncStatus.setText("AutoSync 상태");
+        form.addView(settingsSyncStatus);
+        Button syncNow = actionButton("지금 동기화");
+        syncNow.setOnClickListener(v -> runSync());
+        form.addView(syncNow, actionParams());
+        showLocalSyncState();
+        showUpdate("현재 " + installedVersionText());
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
+
         new AlertDialog.Builder(this).setTitle("설정").setView(scroll).setPositiveButton("저장", (dialog, which) -> {
             try {
-                String nextClova = clearAssistantKeys.isChecked() ? "" : clova.getText().toString();
+                String nextToken = clearToken.isChecked() ? "" : token.getText().toString();
+                if (!clearToken.isChecked() && nextToken.isEmpty()) nextToken = settings.githubToken();
+                String nextGemini = clearAssistantKeys.isChecked() ? "" : geminiKey.getText().toString();
                 String nextNaverId = clearAssistantKeys.isChecked() ? "" : naverId.getText().toString();
-                String nextNaverKey = clearAssistantKeys.isChecked() ? "" : naverKey.getText().toString();
+                String nextNaverSecret = clearAssistantKeys.isChecked() ? "" : naverSecret.getText().toString();
                 if (!clearAssistantKeys.isChecked()) {
-                    if (nextClova.isEmpty()) nextClova = settings.clovaApiKey();
+                    if (nextGemini.isEmpty()) nextGemini = settings.geminiApiKey();
                     if (nextNaverId.isEmpty()) nextNaverId = settings.naverApiKeyId();
-                    if (nextNaverKey.isEmpty()) nextNaverKey = settings.naverApiKey();
+                    if (nextNaverSecret.isEmpty()) nextNaverSecret = settings.naverApiKey();
                 }
-                settings.saveAssistant(nextClova, nextNaverId, nextNaverKey);
+                settings.saveAssistant(nextGemini, nextNaverId, nextNaverSecret);
+                settings.save(repository.getText().toString(), nextToken, update.getText().toString());
+                MobileJobs.schedule(this);
+                showLocalSyncState();
+                runSync();
                 runUpdateCheck();
             } catch (Exception e) {
-                Toast.makeText(this, "설정을 저장하지 못했습니다. 입력값을 확인하세요.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "\uc124\uc815\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc785\ub825\uac12\uc744 \ud655\uc778\ud558\uc138\uc694.", Toast.LENGTH_LONG).show();
             }
-        }).setNegativeButton("취소", null).show();
-    }
-
-    private void showRollbackVersions() {
-        if (!moduleFailure.isEmpty()) return;
-        showUpdate("복구 가능한 버전을 불러오는 중입니다.");
-        try {
-            worker.execute(() -> {
-                AutoUpdateModule.RollbackCatalog catalog = null;
-                String failure = null;
-                try {
-                    catalog = autoupdate.getRollbackCatalog();
-                } catch (Exception e) {
-                    failure = e.getMessage();
-                }
-                AutoUpdateModule.RollbackCatalog ready = catalog;
-                String error = failure;
-                handler.post(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (error != null) {
-                        showUpdate("복구 목록을 불러오지 못했습니다.");
-                        return;
-                    }
-                    if (ready == null || ready.versions.isEmpty()) {
-                        String stable = ready == null ? "" : formatVersion(ready.stableVersion, ready.stableVersionCode);
-                        showUpdate(stable.isEmpty()
-                                ? "복구할 버전이 아직 등록되지 않았습니다."
-                                : "현재 배포 " + stable + " · 복구 버전이 아직 등록되지 않았습니다.");
-                        return;
-                    }
-                    String[] labels = new String[ready.versions.size()];
-                    for (int i = 0; i < labels.length; i++) {
-                        AutoUpdateModule.RollbackVersion item = ready.versions.get(i);
-                        labels[i] = item.versionName + " · 복구 설치 번호 " + item.installVersionCode;
-                    }
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("복구할 버전 선택")
-                            .setItems(labels, (dialog, which) -> startRollback(ready.versions.get(which)))
-                            .setNegativeButton("취소", null)
-                            .show();
-                });
-            });
-        } catch (RejectedExecutionException e) {
-            showUpdate("복구 목록을 불러오지 못했습니다.");
-        }
-    }
-
-    private void startRollback(AutoUpdateModule.RollbackVersion version) {
-        showUpdate(version.versionName + " 복구 파일을 확인하는 중입니다.");
-        try {
-            worker.execute(() -> {
-                AutoUpdateModule.Result result = autoupdate.checkAndDownloadRollback(version);
-                handler.post(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    showUpdate(result.message);
-                    if ("update-ready".equals(result.status)) applyUpdate();
-                });
-            });
-        } catch (RejectedExecutionException e) {
-            showUpdate("복구를 시작하지 못했습니다.");
-        }
+        }).setNegativeButton("\ucde8\uc18c", null).show();
     }
 
     private EditText field(String hint, String value, int inputType) {
@@ -959,23 +1291,10 @@ public final class MainActivity extends Activity {
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             long code = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            return formatVersion(info.versionName, code);
+            return (info.versionName == null ? "unknown" : info.versionName) + " (versionCode " + code + ")";
         } catch (Exception e) {
             return "설치 버전을 확인할 수 없습니다.";
         }
-    }
-
-    private long installedVersionCodeForUi() {
-        try {
-            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-        } catch (Exception e) {
-            return -1L;
-        }
-    }
-
-    private static String formatVersion(String name, long code) {
-        return (name == null || name.trim().isEmpty() ? "버전" : name.trim()) + " (" + code + ")";
     }
 
     private int dp(int value) {

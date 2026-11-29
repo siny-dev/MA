@@ -12,7 +12,17 @@ public final class UpdateJobService extends JobService {
         worker=new Thread(()->{
             try{
                 SecureSettings settings=new SecureSettings(this,AppIdentity.APP_ID);
-                new AutoUpdateModule(this,settings).checkAndDownload();
+                AutoUpdateModule updater=new AutoUpdateModule(this,settings);
+                if(!settings.pendingUpdatePath().isEmpty()){
+                    if(!settings.pendingUpdateInstallAttempted()
+                            &&(!settings.pendingUpdateAwaitingPermission()
+                            ||android.os.Build.VERSION.SDK_INT<26
+                            ||getPackageManager().canRequestPackageInstalls()))
+                        updater.installPending(null);
+                    return;
+                }
+                AutoUpdateModule.Result result=updater.checkAndDownload();
+                if("update-ready".equals(result.status))updater.installPending(null);
             }finally{
                 if(!Thread.currentThread().isInterrupted())jobFinished(params,false);
             }

@@ -19,37 +19,48 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Stores credentials outside APK assets and encrypts them with Android Keystore AES-GCM. */
+/** Stores app settings separately and encrypts the AutoSync token with Android Keystore AES-GCM. */
 public final class SecureSettings {
     private static final String PREFS = "mobile_basic_settings";
     private static final String KEY_ALIAS_PREFIX = "com.siny.mobilebasic.token.";
-    private static final String SERVER_URL = "autosync_server_url";
+    private static final String REPOSITORY = "autosync_repository";
+    private static final String GITHUB_TOKEN = "autosync_github_token_gcm";
+    private static final String LEGACY_TOKEN = "autosync_token_gcm";
     private static final String UPDATE_URL = "autoupdate_manifest_url";
     private static final String ENCRYPTED_TOKEN = "autosync_token_gcm";
-    private static final String CLOVA_KEY = "ma_clova_api_key_gcm";
-    private static final String NAVER_KEY_ID = "ma_naver_api_key_id_gcm";
-    private static final String NAVER_KEY = "ma_naver_api_key_gcm";
+    private static final String CLOVA_STUDIO_KEY = "ma_clova_studio_api_key_gcm";
+    private static final String NAVER_API_KEY_ID = "ma_naver_api_key_id_gcm";
+    private static final String NAVER_API_KEY = "ma_naver_api_key_gcm";
     private final SharedPreferences prefs;
     private final String keyAlias;
-    private final String clovaKeyAlias;
-    private final String naverIdKeyAlias;
-    private final String naverKeyAlias;
-    private final String defaultServerUrl;
+    private final String defaultRepository;
+    private final String defaultRepositoryBranch;
     private final String defaultUpdateUrl;
+    private final String defaultEmergencyUpdateUrl;
 
     public SecureSettings(Context context, String appId) {
         Context app = context.getApplicationContext();
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         keyAlias = KEY_ALIAS_PREFIX + appId;
-        clovaKeyAlias = KEY_ALIAS_PREFIX + appId + ".clova";
-        naverIdKeyAlias = KEY_ALIAS_PREFIX + appId + ".naver-id";
-        naverKeyAlias = KEY_ALIAS_PREFIX + appId + ".naver-key";
-        defaultServerUrl = assetValue(app, "autosync_server_url");
+        defaultRepository = assetSyncValue(app, "repository");
+        defaultRepositoryBranch = assetSyncValue(app, "branch");
         defaultUpdateUrl = assetValue(app, "update_manifest_url");
+        defaultEmergencyUpdateUrl = assetValue(app, "emergency_update_manifest_url");
     }
 
-    public String serverUrl() { return prefs.getString(SERVER_URL, defaultServerUrl); }
+    public String repository() {
+        String configured = prefs.getString(REPOSITORY, "").trim();
+        if (configured.matches("[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")) return configured;
+        return defaultRepository;
+    }
+    public String repositoryBranch() {
+        String configured = prefs.getString("autosync_repository_branch", "").trim();
+        if (!configured.isEmpty()) return configured;
+        return defaultRepositoryBranch.isEmpty() ? "main" : defaultRepositoryBranch;
+    }
     public String updateManifestUrl() { return prefs.getString(UPDATE_URL, defaultUpdateUrl); }
+    /** Independent recovery feed hosted with the app source, not in the AutoUpdate stable feed. */
+    public String emergencyUpdateManifestUrl() { return defaultEmergencyUpdateUrl; }
 
     private static String assetValue(Context context, String key) {
         try (InputStream input = context.getAssets().open("mobile-app.json");
@@ -59,77 +70,119 @@ public final class SecureSettings {
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
             JSONObject config = new JSONObject(output.toString("UTF-8"));
             String value = config.optString(key, "").trim();
-            if (value.isEmpty() && "autosync_server_url".equals(key)) {
-                JSONObject sync = config.optJSONObject("sync");
-                if (sync != null) value = sync.optString("base_url", "").trim();
-            }
             return value;
         } catch (Exception ignored) {
             return "";
         }
     }
-    public String autosyncToken() {
-        String value = prefs.getString(ENCRYPTED_TOKEN, "");
-        return value.isEmpty() ? "" : decrypt(keyAlias, value);
+    private static String assetSyncValue(Context context, String key) {
+        try (InputStream input = context.getAssets().open("mobile-app.json");
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096]; int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            JSONObject config = new JSONObject(output.toString("UTF-8"));
+            JSONObject sync = config.optJSONObject("sync");
+            return sync == null ? "" : sync.optString(key, "").trim();
+        } catch (Exception ignored) { return ""; }
+    }
+    private static String provisionValue(Context context, String expectedAppId, String key) {
+        try (InputStream input = context.getAssets().open("autosync-provision.json");
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            JSONObject config = new JSONObject(output.toString("UTF-8"));
+            int schema = config.optInt("schema", 0);
+            if (schema != 3 || !"github-repository".equals(config.optString("mode", "")) || !expectedAppId.equals(config.optString("app_id", ""))) return "";
+            return config.optString(key, "").trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+    public String githubToken() {
+        String value = prefs.getString(GITHUB_TOKEN, "");
+        if (!value.isEmpty()) return decrypt(value);
+        return "";
     }
 
-    public String clovaApiKey() { return decryptSetting(CLOVA_KEY, clovaKeyAlias); }
-    public String naverApiKeyId() { return decryptSetting(NAVER_KEY_ID, naverIdKeyAlias); }
-    public String naverApiKey() { return decryptSetting(NAVER_KEY, naverKeyAlias); }
+    /** The encrypted preference slot is retained so existing installs keep their configured key. */
+    public String geminiApiKey() { return decryptSetting(CLOVA_STUDIO_KEY); }
+    /** Legacy alias for code/tests that still refer to the former assistant provider. */
+    public String clovaStudioApiKey() { return geminiApiKey(); }
+    public String naverApiKeyId() { return decryptSetting(NAVER_API_KEY_ID); }
+    public String naverApiKey() { return decryptSetting(NAVER_API_KEY); }
 
-    private String decryptSetting(String preference, String alias) {
+    private String decryptSetting(String preference) {
         String value = prefs.getString(preference, "");
-        return value.isEmpty() ? "" : decrypt(alias, value);
+        return value.isEmpty() ? "" : decrypt(value);
     }
 
-    public void save(String serverUrl, String token, String updateManifestUrl) {
-        String encrypted = token == null || token.isEmpty() ? "" : encrypt(keyAlias, token);
-        prefs.edit().putString(SERVER_URL, serverUrl == null ? "" : serverUrl.trim())
-                .putString(ENCRYPTED_TOKEN, encrypted)
+    /** Legacy getter retained for old call sites; local H255 tokens are no longer used. */
+    public String autosyncToken() { return githubToken(); }
+
+    public void save(String repository, String token, String updateManifestUrl) {
+        String encrypted = token == null || token.isEmpty() ? "" : encrypt(token);
+        prefs.edit().putString(REPOSITORY, repository == null ? "" : repository.trim())
+                .putString(GITHUB_TOKEN, encrypted)
                 .putString(UPDATE_URL, updateManifestUrl == null ? "" : updateManifestUrl.trim())
                 .apply();
     }
 
-    public void saveAssistant(String clovaApiKey, String naverApiKeyId, String naverApiKey) {
-        String clova = clovaApiKey == null || clovaApiKey.isEmpty() ? "" : encrypt(clovaKeyAlias, clovaApiKey);
-        String naverId = naverApiKeyId == null || naverApiKeyId.isEmpty() ? "" : encrypt(naverIdKeyAlias, naverApiKeyId);
-        String naver = naverApiKey == null || naverApiKey.isEmpty() ? "" : encrypt(naverKeyAlias, naverApiKey);
-        prefs.edit().putString(CLOVA_KEY, clova)
-                .putString(NAVER_KEY_ID, naverId)
-                .putString(NAVER_KEY, naver)
+    /** Stores MA service credentials encrypted with the app's Android Keystore key. */
+    public void saveAssistant(String geminiApiKey, String naverApiKeyId, String naverApiKey) {
+        String gemini = encryptSetting(geminiApiKey);
+        String naverId = encryptSetting(naverApiKeyId);
+        String naver = encryptSetting(naverApiKey);
+        prefs.edit().putString(CLOVA_STUDIO_KEY, gemini)
+                .putString(NAVER_API_KEY_ID, naverId)
+                .putString(NAVER_API_KEY, naver)
                 .apply();
+    }
+
+    private String encryptSetting(String value) {
+        return value == null || value.trim().isEmpty() ? "" : encrypt(value.trim());
     }
 
     public String pendingUpdatePath() { return prefs.getString("pending_update_path", ""); }
     public long pendingUpdateVersionCode() { return prefs.getLong("pending_update_version_code", 0L); }
-    public void setPendingUpdate(String path, long versionCode) {
+    public String pendingUpdateVersionName() { return prefs.getString("pending_update_version_name", ""); }
+    public String pendingUpdateMessage() { return prefs.getString("pending_update_message", ""); }
+    public boolean pendingUpdateMandatory() { return prefs.getBoolean("pending_update_mandatory", false); }
+    public boolean pendingUpdateInstallAttempted() { return prefs.getBoolean("pending_update_install_attempted", false); }
+    public boolean pendingUpdateAwaitingPermission() { return prefs.getBoolean("pending_update_awaiting_permission", false); }
+    public void setPendingUpdate(String path, long versionCode) { setPendingUpdate(path, versionCode, "", false); }
+    public void setPendingUpdate(String path, long versionCode, String versionName, boolean mandatory) {
+        setPendingUpdate(path, versionCode, versionName, mandatory, "");
+    }
+    public void setPendingUpdate(String path, long versionCode, String versionName, boolean mandatory, String message) {
         prefs.edit().putString("pending_update_path", path).putLong("pending_update_version_code", versionCode)
+                .putString("pending_update_version_name", versionName == null ? "" : versionName)
+                .putString("pending_update_message", message == null ? "" : message)
+                .putBoolean("pending_update_mandatory", mandatory)
                 .putBoolean("pending_update_install_attempted", false)
                 .putBoolean("pending_update_awaiting_permission", false).apply();
     }
-    public boolean pendingUpdateInstallAttempted() { return prefs.getBoolean("pending_update_install_attempted", false); }
-    public boolean pendingUpdateAwaitingPermission() { return prefs.getBoolean("pending_update_awaiting_permission", false); }
-    public void markPendingUpdateAwaitingPermission() {
-        prefs.edit().putBoolean("pending_update_install_attempted", true)
-                .putBoolean("pending_update_awaiting_permission", true).apply();
-    }
     public void markPendingUpdateInstallAttempted() { prefs.edit().putBoolean("pending_update_install_attempted", true).apply(); }
-    public void resetPendingUpdateInstallAttempted() {
-        prefs.edit().putBoolean("pending_update_install_attempted", false)
-                .putBoolean("pending_update_awaiting_permission", false).apply();
+    public void resetPendingUpdateInstallAttempted() { prefs.edit().putBoolean("pending_update_install_attempted", false).apply(); }
+    public void markPendingUpdateAwaitingPermission() {
+        prefs.edit().putBoolean("pending_update_awaiting_permission", true).apply();
+    }
+    public void clearPendingUpdateAwaitingPermission() {
+        prefs.edit().putBoolean("pending_update_awaiting_permission", false).apply();
     }
     public void clearPendingUpdate() {
         prefs.edit().remove("pending_update_path").remove("pending_update_version_code")
+                .remove("pending_update_version_name").remove("pending_update_message").remove("pending_update_mandatory")
                 .remove("pending_update_install_attempted").remove("pending_update_awaiting_permission").apply();
     }
 
-    private SecretKey key(String alias) throws Exception {
+    private SecretKey key() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        java.security.Key existing = store.getKey(alias, null);
+        java.security.Key existing = store.getKey(keyAlias, null);
         if (existing instanceof SecretKey) return (SecretKey) existing;
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(alias,
+        generator.init(new KeyGenParameterSpec.Builder(keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -139,10 +192,10 @@ public final class SecureSettings {
         return generator.generateKey();
     }
 
-    private String encrypt(String alias, String plaintext) {
+    private String encrypt(String plaintext) {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key(alias));
+            cipher.init(Cipher.ENCRYPT_MODE, key());
             byte[] iv = cipher.getIV();
             byte[] body = cipher.doFinal(plaintext.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             ByteBuffer packed = ByteBuffer.allocate(4 + iv.length + body.length);
@@ -153,7 +206,7 @@ public final class SecureSettings {
         }
     }
 
-    private String decrypt(String alias, String encoded) {
+    private String decrypt(String encoded) {
         try {
             byte[] packedBytes = Base64.decode(encoded, Base64.NO_WRAP);
             ByteBuffer packed = ByteBuffer.wrap(packedBytes);
@@ -162,7 +215,7 @@ public final class SecureSettings {
             byte[] iv = new byte[ivLength]; packed.get(iv);
             byte[] body = new byte[packed.remaining()]; packed.get(body);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key(alias), new GCMParameterSpec(128, iv));
+            cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, iv));
             return new String(cipher.doFinal(body), java.nio.charset.StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new IllegalStateException("Could not decrypt the AutoSync credential; re-enter it in Settings", e);

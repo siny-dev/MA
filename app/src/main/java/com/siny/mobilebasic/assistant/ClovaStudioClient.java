@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -29,6 +30,12 @@ public final class ClovaStudioClient {
 
     /** Reinterprets a follow-up using the active request instead of treating it as a new destination. */
     public Interpretation interpret(String previousRequest, String transcript) throws IOException {
+        return interpret(previousRequest, transcript, Collections.emptyList());
+    }
+
+    /** Includes only the bounded, in-memory turns from the active destination task. */
+    public Interpretation interpret(String previousRequest, String transcript,
+                                    List<AssistantDialogueMemory.Turn> history) throws IOException {
         String prompt = "사용자는 70대 이상 한국어 사용자입니다. 음성 인식 결과에서 목적지 요청 의도를 이해하세요. "
                 + "조사 생략, 말버릇, 반복, 일부 음성 인식 오타를 감안해 자연스러운 뜻을 이해하되, 피부과·전문의·지역 같은 명시 조건은 보존하세요. "
                 + "주소나 장소를 만들어내지 말고, 목적지 검색이 가능할 때만 실제 검색어를 제안하세요. "
@@ -40,7 +47,7 @@ public final class ClovaStudioClient {
                 + "사용자가 '그 조건은 빼고', '그냥 가까운 곳', '전문의 말고'처럼 조건을 분명히 완화하면 그 조건을 이전 요청에서 제거하세요. "
                 + "조건이 서로 충돌하거나 지역·장소 종류가 여전히 모호하면 kind=clarify로 한 가지 핵심 질문만 하세요. "
                 + "검색 결과가 실제 장소 확인 전이라면 정답인 것처럼 말하지 말고, 후보를 찾는 단계임을 짧게 안내하세요.";
-        JSONObject value = ask(prompt, interpretationInput(previousRequest, transcript).toString());
+        JSONObject value = ask(prompt, interpretationInput(previousRequest, transcript).toString(), history);
         String kind = value.optString("kind", "clarify").trim().toLowerCase();
         String query = value.optString("searchQuery", "").trim();
         String reply = value.optString("reply", "").trim();
@@ -64,7 +71,13 @@ public final class ClovaStudioClient {
     }
 
     public Ranking rank(String transcript, String query, List<PlaceCandidate> candidates) throws IOException {
-        NaverPlaceRelevance.Result relevance = NaverPlaceRelevance.filter(transcript, query, candidates);
+        return rank(transcript, query, transcript, candidates);
+    }
+
+    public Ranking rank(String transcript, String query, String latestUtterance,
+                        List<PlaceCandidate> candidates) throws IOException {
+        NaverPlaceRelevance.Result relevance = NaverPlaceRelevance.filter(
+                transcript, query, latestUtterance, candidates);
         if (!relevance.accepted()) return new Ranking("none", -1, relevance.rejectionReason, relevance.indexes);
         JSONArray places = new JSONArray();
         for (int i : relevance.indexes) {
@@ -109,6 +122,11 @@ public final class ClovaStudioClient {
 
     /** Lets HyperCLOVA understand natural spoken confirmation phrases without granting it navigation control. */
     public String classifyConfirmation(String request, PlaceCandidate place, String utterance) throws IOException {
+        return classifyConfirmation(request, place, utterance, Collections.emptyList());
+    }
+
+    public String classifyConfirmation(String request, PlaceCandidate place, String utterance,
+                                       List<AssistantDialogueMemory.Turn> history) throws IOException {
         if (place == null) throw new IOException("확인 중인 장소가 없습니다.");
         String prompt = "사용자는 70대 이상 한국어 사용자입니다. 직전 질문은 특정 목적지가 맞는지 확인하는 질문입니다. "
                 + "최신 발화의 뜻만 분류하세요. 명시적으로 그 장소로 가겠다는 말이면 yes, 거부면 no, 다른 장소나 조건 수정이면 correction, 망설임·불명확이면 unclear입니다. "
@@ -125,12 +143,17 @@ public final class ClovaStudioClient {
         } catch (JSONException impossible) {
             throw new IOException("대화 내용을 처리하지 못했습니다.", impossible);
         }
-        String intent = ask(prompt, input.toString()).optString("intent", "unclear").trim().toLowerCase();
+        String intent = ask(prompt, input.toString(), history).optString("intent", "unclear").trim().toLowerCase();
         if (!intent.equals("yes") && !intent.equals("no") && !intent.equals("correction")) return "unclear";
         return intent;
     }
 
     private JSONObject ask(String systemPrompt, String userText) throws IOException {
+        return ask(systemPrompt, userText, Collections.emptyList());
+    }
+
+    private JSONObject ask(String systemPrompt, String userText,
+                           List<AssistantDialogueMemory.Turn> history) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
         try {
             connection.setRequestMethod("POST");
@@ -141,14 +164,12 @@ public final class ClovaStudioClient {
             connection.setRequestProperty("X-NCP-CLOVASTUDIO-REQUEST-ID", UUID.randomUUID().toString());
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Accept", "application/json");
-            JSONArray messages = new JSONArray();
-            messages.put(message("system", systemPrompt));
-            messages.put(message("user", userText));
+            JSONArray messages = messagesFor(systemPrompt, userText, history);
             JSONObject body = new JSONObject();
             body.put("messages", messages);
             body.put("topP", 0.8);
             body.put("topK", 0);
-            body.put("maxCompletionTokens", 1024);
+            body.put("maxTokens", 1024);
             body.put("temperature", 0.1);
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -172,6 +193,22 @@ public final class ClovaStudioClient {
         item.put("role", role);
         item.put("content", content);
         return item;
+    }
+
+    static JSONArray messagesFor(String systemPrompt, String userText,
+                                 List<AssistantDialogueMemory.Turn> history) throws JSONException {
+        JSONArray messages = new JSONArray();
+        messages.put(message("system", systemPrompt));
+        if (history != null) {
+            int first = Math.max(0, history.size() - AssistantDialogueMemory.MAX_TURNS);
+            for (int i = first; i < history.size(); i++) {
+                AssistantDialogueMemory.Turn turn = history.get(i);
+                if (turn == null || (!"user".equals(turn.role) && !"assistant".equals(turn.role))) continue;
+                messages.put(message(turn.role, turn.content));
+            }
+        }
+        messages.put(message("user", userText));
+        return messages;
     }
 
     private static JSONObject parseJsonObject(String content) throws IOException {

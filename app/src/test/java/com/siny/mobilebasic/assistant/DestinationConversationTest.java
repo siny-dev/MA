@@ -1,6 +1,7 @@
 package com.siny.mobilebasic.assistant;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -85,6 +86,51 @@ public final class DestinationConversationTest {
         assertNull(flow.candidate());
     }
 
+    @Test public void bareNegativeWithSpeechRecognitionEndingDoesNotRestartOldSearch() {
+        DestinationConversation flow = new DestinationConversation();
+        flow.confirm(clinic());
+        assertEquals(DestinationConversation.Reply.NO, flow.replyToConfirmation("아니라고"));
+        assertEquals(DestinationConversation.State.IDLE, flow.state());
+        assertNull(flow.candidate());
+        assertThrows(IllegalStateException.class, flow::markHandedOff);
+    }
+
+    @Test public void forcefulRepeatedRejectionStopsInsteadOfBecomingAPlaceCorrection() {
+        for (String answer : Arrays.asList("아니라고 했잖아", "아니라니까", "그만", "취소")) {
+            DestinationConversation flow = new DestinationConversation();
+            flow.confirm(clinic());
+            DestinationConversation.Reply expected = DestinationConversation.isExplicitStop(answer)
+                    ? DestinationConversation.Reply.CANCELLED : DestinationConversation.Reply.NO;
+            assertEquals(answer, expected, flow.replyToConfirmation(answer));
+            assertNull(flow.candidate());
+            assertEquals(DestinationConversation.State.IDLE, flow.state());
+        }
+    }
+
+    @Test public void explicitStopIsDifferentFromRejectingOnlyTheCurrentCandidate() {
+        assertTrue(DestinationConversation.isExplicitStop("그만해"));
+        assertTrue(DestinationConversation.isExplicitStop("목적지 찾기 취소"));
+        assertFalse(DestinationConversation.isExplicitStop("피부과 말고 약국"));
+
+        DestinationConversation flow = new DestinationConversation();
+        flow.confirm(clinic());
+        assertEquals(DestinationConversation.Reply.CANCELLED,
+                flow.applyAssistantConfirmation("cancel", "그만하고 싶어요"));
+        assertNull(flow.candidate());
+    }
+
+    @Test public void negativeFollowedByANewDestinationDefersToAssistantCorrectionClassification() {
+        DestinationConversation flow = new DestinationConversation();
+        flow.confirm(clinic());
+        assertEquals(DestinationConversation.Reply.UNCLEAR,
+                flow.replyToConfirmation("아니 부산대 병원으로 가자"));
+        assertEquals(DestinationConversation.Reply.UNCLEAR,
+                flow.applyAssistantConfirmation("yes", "아니 부산대 병원으로 가자"));
+        assertEquals(DestinationConversation.Reply.CORRECTION,
+                flow.applyAssistantConfirmation("correction", "아니 부산대 병원으로 가자"));
+        assertNull(flow.candidate());
+    }
+
     @Test public void correctionSayingAddressWasWrongDoesNotLoopOnSameConfirmation() {
         DestinationConversation flow = new DestinationConversation();
         flow.confirm(clinic());
@@ -99,6 +145,19 @@ public final class DestinationConversationTest {
         flow.confirm(clinic());
         assertEquals(DestinationConversation.Reply.UNCLEAR, flow.replyToConfirmation("잘 모르겠어"));
         assertEquals(DestinationConversation.Reply.ABORTED, flow.replyToConfirmation("음"));
+        assertEquals(DestinationConversation.State.IDLE, flow.state());
+        assertNull(flow.candidate());
+    }
+
+    @Test public void assistantUnclearConfirmationAlsoHasAnAbortLimit() {
+        DestinationConversation flow = new DestinationConversation();
+        flow.confirm(clinic());
+        assertEquals(DestinationConversation.Reply.UNCLEAR,
+                flow.replyToConfirmation("잘 모르겠어요"));
+        assertEquals(DestinationConversation.Reply.UNCLEAR,
+                flow.applyAssistantConfirmation("unclear"));
+        assertEquals(DestinationConversation.Reply.ABORTED,
+                flow.replyToConfirmation("음"));
         assertEquals(DestinationConversation.State.IDLE, flow.state());
         assertNull(flow.candidate());
     }

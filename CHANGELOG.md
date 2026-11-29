@@ -1,58 +1,128 @@
-# MA change log
+# MA change history
 
-## 1.0.034 (2026-11-25)
+## 1.0.042 development (2026-11-30)
 
-- Close the APK input and PackageInstaller session output before committing the install session. Android rejects `commit()` with `Files still open` otherwise, so the downloaded update never reached installation.
-- Report Android installer rejection separately from APK SHA/signature verification failures.
-- Add an Android 14 emulator test that downloads a signed-equivalent next build, commits it without user action, and checks the installed version code.
+- Added an independent app-repository emergency update feed, checked before the ordinary AutoUpdate manifest so a broken stable feed does not block a published mandatory recovery package.
+- Emergency packages still require the expected app/package identity, HTTPS release URL, SHA-256 match, strictly higher Android versionCode, and the installed app's signing certificate.
+- Added an emulator regression proving the independent emergency feed stages the mandatory package even when the normal stable package has a bad SHA; the normal feed resumes after recovery staging.
+- Kept up to 1,000 verified rollback sources selectable instead of truncating the catalog at 50.
+- Added regression tests for recovery-feed validation, publication target, and rollback history retention.
 
-## 1.0.033 (2026-11-25)
+## 1.0.041 development (2026-11-30)
 
-- Declare Android's normal `UPDATE_PACKAGES_WITHOUT_USER_ACTION` permission so eligible self-updates can install without a repeated system approval after this bootstrap update is installed.
-- Keep the verified PackageInstaller fallback for Android/device cases that still request user action.
+- Retry transient Gemini HTTP 503 responses twice with exponential backoff and jitter, then show a service-busy message instead of a generic connection failure.
+- Keep authentication, quota, and unsupported-model errors distinct; do not retry invalid-key or quota responses.
+- Add transport-level tests for successful recovery, bounded retry exhaustion, and non-retryable authentication failures.
 
-## 1.0.032 prior stable release (2026-11-25)
+## 1.0.040 development (2026-11-29)
 
-- Start verified Android updates automatically after download on launch and while MA is open; keep the Android installer confirmation when the OS requires it.
-- Rename the settings action to “최신 버전 확인” and remove the separate in-app install button.
-- Add a rollback-version picker backed by validated `rollback_versions` entries in the stable feed.
-- Add release tooling to register verified historical-source candidates in the rollback list and discard entries superseded by a newer stable version.
+- Verify that NAVER Maps is installed and can handle the public-transit route URI before claiming the handoff succeeded.
+- Target the NAVER Maps package explicitly, keep Kakao Taxi package visibility, and distinguish missing-app installation guidance from a failed route handoff.
+- Tell the user the verified destination was sent to NAVER Maps and that the route screen needs review; do not claim the external route screen was verified from inside MA.
 
-This release was superseded by 1.0.033 after the first update prompt exposed the missing Android self-update permission.
+## 1.0.039 development — Gemini audio-first conversation (2026-11-29)
 
-## 1.0.031 development candidate (2026-11-25)
+- Changed a normal held-microphone turn from separate audio transcription and text interpretation calls to one Gemini request that receives the WAV audio, active destination context, and recent dialogue, then returns both the heard phrase and structured intent/search conditions.
+- Pending place confirmation is also classified from the captured audio in one request; explicit denial, correction, and cancellation continue through existing local safety guards before any map handoff.
+- Kept the transcript only as internal conversation context and for deterministic flow guards; destination intent is now interpreted from the original audio in the same model turn.
+- Adjusted the area-only recovery guard to trust a place type Gemini retained from the raw audio even when its returned transcript omitted that word; it still asks what to find when the structured interpretation contains only a neighborhood.
+- Added request-payload and response-contract tests for audio-first destination interpretation and confirmation handling.
 
-- Convert NAVER Local Search WGS84 coordinates from its documented integer 10⁻⁷-degree representation before range validation and Naver Maps handoff.
+## Destination dialogue robustness (2026-11-29)
 
-This is a local development candidate. It has not been published to the MA update feed.
+- Scoped rejected-place tracking to a logical destination task and its normalized active conditions, so a fresh request can select a place rejected in an older task while same-task retries keep rejected places out. Candidate identity now uses normalized place name, address, and category rather than fragile coordinate precision.
+- Added a request-action field to Gemini destination interpretation to distinguish a new destination from a condition update, a same-task continuation, or unrelated conversation; older responses default safely to continuation.
+- Kept medical-category context when a short clarification supplies only a neighborhood, while allowing an explicitly spoken different category or non-medical destination to replace it.
+- When a user rejects the inherited neighborhood without naming a replacement, or asks for somewhere nearby without location support, removes the old area from both resolved conditions and NAVER query and asks for an area instead of silently reusing it.
+- Prevented a spoken “아니라고” and similar clear rejection from being treated as a new destination request that repeats the old candidate.
+- Counted one unclear answer once across local and Gemini confirmation classification; repeated unclear answers now reach the existing safe stop without starting navigation.
+- Required Gemini to return both the active resolved destination conditions and a separate NAVER search query, and used the resolved conditions for filtering and follow-up state so replaced destinations do not inherit stale constraints.
+- Preserved city-to-district-to-neighborhood refinements while replacing superseded siblings; ambiguous narrower-region exclusions now stop for a complete area clarification instead of searching an underspecified district.
+- Prevented a short city prefix from stripping composite destinations such as “부산역” from NAVER queries or allowing an unrelated result elsewhere in Busan; rejected model-inferred regions and stale medical categories that the user did not say for an explicit non-medical destination.
+- Added a human speech-recovery guard: if a new request is transcribed as only a neighborhood (for example, “서동”), MA asks what place the user meant instead of searching or routing to the neighborhood; short area replies still work when they answer an existing clarification.
+- Added senior-user conversation scenarios covering a dropped clinic word, area-only follow-up, wrong-area NAVER candidates, a plain “아니”, a changed clinic-to-pharmacy request, and two unclear answers; none can hand off an unverified or rejected destination.
+- Distinguished an exact station destination from a nearby-search anchor: “부산역으로 가자” still requires the station candidate, while “부산역 근처 카페” can accept a NAVER cafe result whose name is not the station, after matching the requested nearby place type. The raw latest utterance is now passed into both Gemini and CLOVA candidate filtering so the model's shortened query cannot erase nearby intent.
+- Preserved explicit university-hospital names such as “부산대병원” when the model shortens the query to “병원”; candidate matching treats “대/대학교” as a spelling alias only at the beginning of the candidate name, so a different branch such as “양산부산대학교병원” cannot pass as “부산대병원”.
+- Kept rejected places excluded across condition refinement within one logical task, while isolating them from a fresh task; added regression cases for city-token boundaries, refinement, replacement, and rejection lifetime.
+- Blocked model acceptance when the latest utterance contains explicit denial or correction language, and invalidated older voice/search responses when a newer microphone turn begins.
+- Added regression coverage for negative/correction utterances and malformed/incomplete AI destination interpretations.
 
-## 1.0.030 development candidate (2026-11-25)
+## 1.0.038 development (2026-11-28)
 
-- Speak only the recognized neighborhood and place name for a destination confirmation while showing the full NAVER address on screen.
-- Let HyperCLOVA interpret natural yes/no/correction phrases at the confirmation turn, while only the app can open an already verified route.
-- Prevent AI ranking from confirming NAVER places whose verified category or requested administrative area does not match; require a real neighborhood for nearby/general clinic searches and do not infer physician specialist credentials from Local Search metadata.
-- Expire an unanswered destination confirmation after two minutes, support natural affirmative directions, stop capture on touch cancellation or app pause, and show concise voice choices with full addresses on screen.
-- Clear an unsuccessful search before the next destination request so a failed query cannot silently contaminate a new request.
+- Added NAVER CLOVA Voice speech output with Android TTS fallback, using the already configured NAVER API credentials; temporarily backs off after service failures to avoid repeated long waits.
+- Let a newly held microphone request supersede an in-flight destination search, and isolate assistant work so stale search responses cannot replace the newer request or block its recognition.
+- Added an AVD UI regression for the approved home controls and the missing-key setup path; unconfigured local-feed updater instrumentation now skips cleanly while the disposable feed harness still runs the full updater scenario.
+- Preserved the last eight user/assistant turns in memory for the current destination task, sent them to HyperCLOVA X during clarification and confirmation, and cleared them after handoff, rejection, timeout, or activity shutdown.
+- Exposed a rollback action from the mandatory emergency-update screen so a staged emergency package does not hide the app's recovery path; a chosen signed rollback package replaces the pending mandatory package.
+- Corrected the HCX-005 request token field to `maxTokens` and added regression coverage for clarification history, no-loop rejection, and rollback while an emergency package is pending.
+- Disposable AVD verification caught and fixed the previously inaccessible rollback label and recovery path; the automatic update, rollback catalog, forced older-source package, SHA rejection, and Android installer boundary now pass together.
 
-This is a local development candidate. It has not been published to the MA update feed.
+## 1.0.037 development (2026-11-28)
 
-## 1.0.029 development candidate (2026-11-25)
+- Rebuilt the MA home screen around the approved senior-friendly layout: MA title, Mother’s Assistant subtitle, press-and-hold microphone, and a small taxi shortcut.
+- Connected held audio capture to NAVER CLOVA Speech Recognition, HyperCLOVA X destination interpretation, NAVER API HUB local search, and spoken confirmation before opening a verified public-transit route in NAVER Maps.
+- Kept explicit spoken area and place type in NAVER searches even if the AI proposes an over-short query, and added regression coverage for “부산 금정구 서동 피부과”.
+- Rejected-place answers clear the pending candidate; unclear confirmation can only repeat once, and no navigation handoff occurs without affirmative confirmation.
+- Stored NAVER and CLOVA credentials encrypted with Android Keystore and used the current NAVER CSR `/recog/v1/stt` endpoint.
+- Built and launched the debug app in the MA A34 simulator; all 39 local JVM tests passed.
 
-- Replaced the generic shell screen with the MA home layout: MA title, Mother’s Assistant subtitle, settings gear, large press-and-hold microphone, and a small taxi entry point.
-- Added bounded 16 kHz audio capture that records only while the microphone is held, sends the clip to NAVER CLOVA CSR, and uses HyperCLOVA X to interpret the request and rank only real NAVER Local Search results.
-- Added one verified-place confirmation before opening the NAVER Maps public-transit route scheme. A rejection clears the candidate; corrections start a fresh search, and unclear confirmation can be repeated only once.
-- Added per-device Android Keystore encryption for CLOVA Studio and NAVER API HUB credentials, without putting keys in APK assets.
-- Kept location/category context when the user adds a natural follow-up, and stop microphone capture immediately when the user releases the button.
-- Adjusted the MA header alignment, microphone size, and taxi shortcut to follow the supplied screen reference more closely.
-- Added regression coverage for positive/negative confirmation, destination corrections, ambiguous replies, voice selection, coordinate validation, and NAVER public-transit route links.
+## Force-update release tooling (2026-11-28)
 
-This is a local development candidate. It has not been published to the MA update feed.
+- Added `Release-Mobile.cmd force-update <source-version-name-or-code-or-commit>` to rebuild a selected historical MA source at the next higher Android versionCode and publish it as a mandatory AutoUpdate override.
+- The selected source keeps its own version label (for example, 1.0.001) while the install versionCode advances beyond the current feed, so Android accepts it as an update.
+- Added unit and disposable AVD coverage for a forced 1.0.001 source overriding an ordinary feed that advertises 1.0.036.
+- The AVD confirms the forced package reaches Android's PackageInstaller boundary and is accepted over the older baseline with the selected source label and higher install versionCode.
+- Fixed the MA AutoUpdate AVD test setup to save and restore the configured GitHub repository using the current settings API.
 
-## 1.0.027 baseline (2026-11-21)
+## 1.0.036 development baseline (2026-11-27)
 
-- Recreated the MA app from the Mobile Basic Tool while retaining app ID, Android package, existing signer fingerprint, versionName, and versionCode so the installed app can receive a compatible update.
-- Kept AutoUpdate and AutoSync pinned to their shared module repositories; assigned this MA app its own update feed and AutoSync data path.
-- Left prior MA code and Git history in the legacy backup; only the app identity, signer continuity, and product requirements carry forward.
+- Recreated the app from the current Mobile Basic Tool template.
+- Preserved MA app ID, Android package, installed-app signing identity, and monotonic versionCode.
+- Kept the pinned AutoUpdate and AutoSync modules and provisioned MA's app-specific AutoSync host.
+- This is the clean MA foundation; product-specific assistant features will be rebuilt on it.
+
+# Mobile Basic Tool change log
+
+## 1.0.8 (2026-11-26)
+
+- Fixed the mobile creation launcher to invoke the shared Basic Tool project generator in DesktopBasicTool; the old path pointed to a script that does not exist in MobileBasicTool.
+- Added a clear early error when the shared generator is missing.
+- The shared generator now derives new Android app version defaults from the current Gradle template shape instead of an obsolete hard-coded expression.
+
+## 1.0.7 (2026-11-26)
+
+- Process a valid mandatory emergency package before parsing ordinary release fields, so a broken latest-release record cannot block its recovery patch.
+- Raise the bounded update manifest size to 1 MiB so long rollback histories remain readable; emulator coverage now includes 580 selectable version records.
+
+## 1.0.6 (2026-11-26)
+
+- Show the publisher's emergency-update guidance in the required-update screen after the verified package is staged.
+- Keep the requested user-facing names “롤백” and “긴급패치” while preserving automatic updates, every rollback version, and the stable-version marker.
+
+## 1.0.5 (2026-11-26)
+
+- Completed the generic AutoUpdate base workflow: startup and timed checks automatically hand verified updates to Android's installer, stable rollback sources appear in the app, and mandatory emergency patches block normal use until applied.
+- Rollback commands now publish verified historical sources into the per-app rollback catalog. Stable promotions rebuild those sources with install versionCodes above the new release, keeping Android-compatible rollback options available.
+- Candidate metadata now records its exact source commit and source version; release commands reserve versionCodes used by rollback and active emergency installs.
+- Prevented repeated automatic reopening of Android's install-permission settings after a user returns without granting permission.
+- Added a disposable AVD test for automatic launch update download, rollback/emergency feed parsing, SHA rejection, and Android's installer permission boundary.
+
+## 1.0.4 (2026-11-26)
+
+- Added automatic PackageInstaller application after a verified update is downloaded; foreground checks run at launch and every ten minutes, with Android-managed background checks at its supported interval.
+- Added an app-visible rollback list backed by verified, higher-versionCode rebuilds. Each promotion refreshes registered rollback sources above the new stable version so Android can install them without a downgrade.
+- Added mandatory emergency patches. A verified emergency APK is downloaded automatically and the app is gated until it is applied; Android's installer remains the final permission and confirmation authority.
+- Added release commands to register rollback sources, mark a tested source stable, publish a verified candidate as an emergency patch, and clear an emergency patch. Promotions preserve the stable marker and clear a superseded emergency patch.
+- Release metadata now binds each APK to its exact source commit and source version; normal and emergency releases cannot reuse a versionCode reserved for rollback installation.
+- Synchronized the template and packaged version metadata at 1.0.4 / versionCode 5.
+
+## 1.0.3 (2026-11-25)
+
+- Generated Android apps now receive the app-specific H255 AutoSync HTTPS endpoint and public trust certificate automatically.
+- The local-only `.autosync.local.properties` file is excluded from Git; the build creates a provisioning asset only in its temporary output, and Android encrypts the app token into Keystore on first use.
+- Added the AutoSync host certificate as an explicit trust anchor; apps still validate the configured host identity.
+- Server-mode builds now fail closed if the app ID, HTTPS endpoint, local token profile, or trust certificate is missing or mismatched. The isolated Windows build staging step explicitly copies the ignored profile without printing its contents.
+- Bumped the template version to 1.0.3 / versionCode 4; newly named apps still reset to their own 1.0.0 / versionCode 1.
 
 ## 1.0.2 (2026-11-21)
 

@@ -27,6 +27,7 @@ VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
 SOURCE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 REPO_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$")
 MAX_APK_BYTES = 256 * 1024 * 1024
+MAX_ROLLBACK_VERSIONS = 1000
 AUTOUPDATE_REPOSITORY = "siny-dev/auto-update"
 
 
@@ -85,7 +86,8 @@ def update_target(mapping: dict[str, Any], app_id: str) -> tuple[str, str, str, 
 
 
 def build_release_metadata(app_id: str, package_name: str, version_name: str,
-                           version_code: int, apk_name: str, digest: str) -> dict[str, Any]:
+                           version_code: int, apk_name: str, digest: str,
+                           source_ref: str = "", source_version_code: int = 0) -> dict[str, Any]:
     validate_version(version_name, version_code)
     if not APP_ID_RE.fullmatch(app_id):
         raise ValueError("Invalid app_id in mobile-app.json.")
@@ -95,9 +97,16 @@ def build_release_metadata(app_id: str, package_name: str, version_name: str,
         raise ValueError("Invalid APK SHA-256.")
     if Path(apk_name).name != apk_name or not apk_name.endswith(".apk"):
         raise ValueError("Invalid APK asset name.")
-    return {"schema": 1, "app_id": app_id, "package_name": package_name,
-            "version": version_name, "version_code": version_code,
-            "apk_name": apk_name, "sha256": digest}
+    result = {"schema": 1, "app_id": app_id, "package_name": package_name,
+              "version": version_name, "version_code": version_code,
+              "apk_name": apk_name, "sha256": digest}
+    if source_ref:
+        if not re.fullmatch(r"[0-9a-f]{40,64}", source_ref) or type(source_version_code) is not int or source_version_code <= 0:
+            raise ValueError("Rollback source metadata must contain an exact commit and positive source versionCode.")
+        result.update({"source_ref": source_ref, "source_version_code": source_version_code})
+    elif source_version_code:
+        raise ValueError("A source versionCode cannot be stored without its exact source commit.")
+    return result
 
 
 class DataBlob(ctypes.Structure):
@@ -144,9 +153,8 @@ def _run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | N
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReleaseError(f"Command could not finish: {Path(command[0]).name}") from exc
     if result.returncode:
-        detail = (result.stdout + "\n" + result.stderr).strip().splitlines()
-        tail = "\n".join(detail[-12:])
-        raise ReleaseError(f"{Path(command[0]).name} failed:\n" + (tail[:2400] if tail else "unknown error"))
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise ReleaseError(f"{Path(command[0]).name} failed: " + (detail[-1][:350] if detail else "unknown error"))
     return result.stdout.strip()
 
 
@@ -157,33 +165,47 @@ def _tool(name: str) -> Path:
     return executable
 
 
-def ensure_signing_key(app_id: str) -> tuple[Path, str, str]:
-    app_metadata = read_json(ROOT / "mobile-app.json")
-    if (app_id == "ma-3c44c3e1b8"
-            and app_metadata.get("application_id") == "com.siny.apps.ma_3c44c3e1b8"):
-        # Existing MA installs use this Windows profile's debug certificate.
-        # Keep that signer so the clean rebuild remains installable as an update.
-        key_path = Path.home() / ".android" / "debug.keystore"
-        alias, password = "androiddebugkey", "android"
-        expected = str(app_metadata.get("signing_certificate_sha256", "")).replace(":", "").lower()
-        if not key_path.is_file() or not re.fullmatch(r"[0-9a-f]{64}", expected):
-            raise ReleaseError("Existing MA signing identity is unavailable; no replacement key was generated.")
-        exported = subprocess.run(
-            [str(_tool("keytool")), "-exportcert", "-keystore", str(key_path),
-             "-storepass", password, "-alias", alias],
-            capture_output=True, check=False,
-        )
-        actual = hashlib.sha256(exported.stdout).hexdigest() if exported.returncode == 0 else ""
-        if actual != expected:
-            raise ReleaseError("This PC's MA signing certificate does not match the installed app identity.")
-        return key_path, alias, password
+def _normalize_certificate_sha256(value: str) -> str:
+    return re.sub(r"[^0-9a-f]", "", str(value).lower())
 
+
+def _keystore_certificate_sha256(key_path: Path, alias: str, password: str) -> str:
+    try:
+        result = subprocess.run(
+            [str(_tool("keytool")), "-exportcert", "-alias", alias, "-keystore", str(key_path),
+             "-storepass", password],
+            capture_output=True, check=False, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReleaseError("The existing Android signing certificate could not be inspected.") from exc
+    if result.returncode or not result.stdout:
+        raise ReleaseError("The existing Android signing certificate could not be inspected.")
+    return hashlib.sha256(result.stdout).hexdigest()
+
+
+def _matching_debug_signing_key(expected_sha256: str) -> tuple[Path, str, str] | None:
+    key_path = Path.home() / ".android" / "debug.keystore"
+    alias, password = "androiddebugkey", "android"
+    if not key_path.is_file():
+        return None
+    try:
+        actual = _keystore_certificate_sha256(key_path, alias, password)
+    except ReleaseError:
+        return None
+    if actual == expected_sha256:
+        return key_path, alias, password
+    return None
+
+
+def ensure_signing_key(app_id: str, expected_certificate_sha256: str = "") -> tuple[Path, str, str]:
+    expected = _normalize_certificate_sha256(expected_certificate_sha256)
+    if expected and not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ReleaseError("The configured installed-app signing certificate SHA-256 is invalid.")
     root = _signing_root(app_id)
-    root.mkdir(parents=True, exist_ok=True)
     config_path = root / "signing.json"
     key_path = root / "release.p12"
     alias = "app-release"
-    keytool = _tool("keytool")
     if config_path.exists() or key_path.exists():
         if not config_path.is_file() or not key_path.is_file():
             raise ReleaseError("A partial signing-key setup exists. It was preserved; no new key was generated.")
@@ -196,7 +218,20 @@ def ensure_signing_key(app_id: str) -> tuple[Path, str, str]:
             raise ReleaseError("The protected signing-key password cannot be recovered under this Windows account.") from exc
         if not password:
             raise ReleaseError("The recovered signing-key password is empty.")
-        return key_path, alias, password
+        if not expected or _keystore_certificate_sha256(key_path, alias, password) == expected:
+            return key_path, alias, password
+
+    # MA's installed public APK was signed with this PC's Android debug key.
+    # Reuse it only when the certificate exactly matches the installed-app pin.
+    # Never mint a new key for an existing app: Android would reject the update.
+    if expected:
+        matching_debug_key = _matching_debug_signing_key(expected)
+        if matching_debug_key:
+            return matching_debug_key
+        raise ReleaseError("The signing key matching the installed app is unavailable; refusing to publish an incompatible update.")
+
+    root.mkdir(parents=True, exist_ok=True)
+    keytool = _tool("keytool")
 
     import secrets
     password = secrets.token_urlsafe(36)
@@ -303,6 +338,9 @@ def _load_identity(project: Path) -> tuple[dict[str, Any], dict[str, Any], str, 
     if (mapping.get("repository_name") != repository or mapping.get("application_id") != package_name
             or str(mapping.get("clone_url", expected_clone)).rstrip("/") not in (expected_clone, expected_clone[:-4])):
         raise ReleaseError("GitHub repository mapping does not match the generated app identity.")
+    rescue_url = f"https://raw.githubusercontent.com/{owner}/{repository}/main/.emergency-update/force.json"
+    if app.get("emergency_update_manifest_url") != rescue_url or mapping.get("emergency_update_manifest_url") != rescue_url:
+        raise ReleaseError("Independent emergency update feed is missing or does not match this app repository.")
     build_file = project / "app" / "build.gradle"
     if not package_name or not build_file.is_file():
         raise ReleaseError("Generated Android app identity or Gradle build file is missing.")
@@ -343,16 +381,12 @@ def _extract_archive(project: Path, source_ref: str, destination: Path) -> None:
 
 
 def _stable_version(mapping: dict[str, Any], app_id: str, package_name: str) -> tuple[dict[str, Any], int]:
-    owner, repository, path, _ = update_target(mapping, app_id)
-    url = (f"https://api.github.com/repos/{owner}/{repository}/contents/"
-           + urllib.parse.quote(path, safe="/") + "?ref=main")
+    _, _, _, url = update_target(mapping, app_id)
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        token = _github_token()
-        item = _api("GET", url, token)
-        if not isinstance(item, dict) or item.get("encoding") != "base64" or not isinstance(item.get("content"), str):
-            raise ReleaseError("AutoUpdate stable feed contents could not be read from the fixed repository.")
-        raw = base64.b64decode(item["content"], validate=False)
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            raw = response.read(256 * 1024 + 1)
+    except (urllib.error.URLError, TimeoutError) as exc:
         raise ReleaseError("AutoUpdate stable feed could not be read from the fixed repository.") from exc
     if len(raw) > 256 * 1024:
         raise ReleaseError("AutoUpdate stable feed is too large.")
@@ -386,12 +420,192 @@ def _publish_stable_feed(mapping: dict[str, Any], app_id: str, manifest: dict[st
     return str(commit.get("html_url") or f"https://github.com/{owner}/{repo}/commits/main/{encoded_path}")
 
 
+def _publish_emergency_feed(mapping: dict[str, Any], app_id: str, package_name: str,
+                            emergency_patch: dict[str, Any], token: str) -> str:
+    """Publish recovery instructions to the app repository, independent of AutoUpdate's stable feed."""
+    owner, repository = parse_repository_url(str(mapping.get("repository_url", "")))
+    path = ".emergency-update/force.json"
+    api = f"https://api.github.com/repos/{owner}/{repository}"
+    encoded_path = urllib.parse.quote(path, safe="/")
+    sha = None
+    try:
+        current = _api("GET", api + "/contents/" + encoded_path, token)
+        sha = current.get("sha") if isinstance(current, dict) else None
+    except ReleaseError as exc:
+        if "(HTTP 404)" not in str(exc):
+            raise
+    payload_manifest = {
+        "schema": 1, "platform": "android", "app_id": app_id,
+        "package_name": package_name, "emergency_patch": emergency_patch,
+    }
+    payload: dict[str, Any] = {
+        "message": f"Set {app_id} emergency recovery command",
+        "content": base64.b64encode((json.dumps(payload_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")).decode("ascii"),
+        "branch": "main",
+    }
+    if isinstance(sha, str) and sha:
+        payload["sha"] = sha
+    result = _api("PUT", api + "/contents/" + encoded_path, token, payload)
+    commit = result.get("commit", {}) if isinstance(result, dict) else {}
+    return str(commit.get("html_url") or f"https://github.com/{owner}/{repository}/commits/main/{encoded_path}")
+
+
 def _require_version_code_advance(version_code: int, stable_code: int) -> None:
     if version_code <= stable_code:
         raise ReleaseError(f"versionCode {version_code} must be higher than the stable versionCode {stable_code}.")
 
 
-def _source_version_details(project: Path, source_ref: str) -> tuple[str, int]:
+def _max_installer_version_code(feed: dict[str, Any], stable_code: int) -> int:
+    maximum = stable_code
+    emergency = feed.get("emergency_patch")
+    if isinstance(emergency, dict) and emergency.get("enabled") is True and emergency.get("mandatory") is True:
+        emergency_code = emergency.get("version_code")
+        if type(emergency_code) is int and 0 < emergency_code <= 2_100_000_000:
+            maximum = max(maximum, emergency_code)
+    entries = feed.get("rollback_versions", [])
+    if isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            install_code = item.get("version_code")
+            if type(install_code) is int and 0 < install_code <= 2_100_000_000:
+                maximum = max(maximum, install_code)
+    return maximum
+
+
+def _stable_source_code(feed: dict[str, Any], source_version_code: int) -> int:
+    if type(source_version_code) is not int or source_version_code <= 0:
+        raise ReleaseError("Stable source versionCode must be a positive integer.")
+    current = feed.get("source_version_code", feed.get("version_code"))
+    rollback_entries = feed.get("rollback_versions", [])
+    known = {
+        item.get("source_version_code")
+        for item in rollback_entries if isinstance(item, dict)
+    } if isinstance(rollback_entries, list) else set()
+    if source_version_code != current and source_version_code not in known:
+        raise ReleaseError("Mark stability only for the current source or a verified rollback catalog entry.")
+    return source_version_code
+
+
+def _emergency_patch_entry(version_name: str, version_code: int, apk_url: str,
+                           digest: str, release_tag: str, message: str,
+                           stable_code: int, source_version_code: int | None = None) -> dict[str, Any]:
+    validate_version(version_name, version_code)
+    _require_version_code_advance(version_code, stable_code)
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ReleaseError("Emergency patch APK SHA-256 is invalid.")
+    parsed = urllib.parse.urlsplit(apk_url)
+    if (parsed.scheme != "https" or parsed.hostname != "github.com" or parsed.username
+            or parsed.password or parsed.fragment or not parsed.path.endswith(".apk")):
+        raise ReleaseError("Emergency patch APK must be a public HTTPS GitHub release asset.")
+    if not release_tag.strip():
+        raise ReleaseError("Emergency candidate release tag is missing.")
+    result = {"enabled": True, "mandatory": True, "version": version_name,
+              "version_code": version_code, "apk_url": apk_url, "sha256": digest,
+              "release_tag": release_tag, "message": " ".join(message.split())[:200]}
+    if source_version_code is not None:
+        if type(source_version_code) is not int or source_version_code <= 0:
+            raise ReleaseError("Forced update source versionCode is invalid.")
+        result["source_version_code"] = source_version_code
+    return result
+
+
+def _mark_stable(project: Path, source_version_code: int) -> str:
+    app, mapping, _, _ = _load_identity(project)
+    _assert_publishable_tree(project)
+    app_id = str(app["app_id"])
+    package = str(app["application_id"])
+    current, _ = _stable_version(mapping, app_id, package)
+    selected = _stable_source_code(current, source_version_code)
+    updated = dict(current)
+    updated["stable_source_version_code"] = selected
+    return _publish_stable_feed(mapping, app_id, updated, _github_token())
+
+
+def _publish_emergency_patch(project: Path, tag: str, message: str = "") -> str:
+    app, mapping, _, _ = _load_identity(project)
+    _assert_publishable_tree(project)
+    app_id = str(app["app_id"])
+    package = str(app["application_id"])
+    if not re.fullmatch(r"candidate-" + re.escape(app_id) + r"-v[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}-[1-9][0-9]*", tag):
+        raise ReleaseError("Select a candidate release tag created for this app_id.")
+    current, stable_code = _stable_version(mapping, app_id, package)
+    owner, repo, _, _ = update_target(mapping, app_id)
+    token = _github_token()
+    api = f"https://api.github.com/repos/{owner}/{repo}"
+    release = _api("GET", api + "/releases/tags/" + urllib.parse.quote(tag, safe=""), token)
+    if not isinstance(release, dict) or release.get("draft") or not release.get("prerelease"):
+        raise ReleaseError("Emergency patches accept only published candidate prereleases.")
+    assets = release.get("assets", [])
+    metadata_asset = next((asset for asset in assets if asset.get("name") == "release-metadata.json"), None)
+    if not metadata_asset:
+        raise ReleaseError("Emergency candidate has no release-metadata.json asset.")
+    prefix = f"https://github.com/{owner}/{repo}/releases/download/{tag}/"
+    metadata_url = str(metadata_asset.get("browser_download_url", ""))
+    if metadata_url != prefix + "release-metadata.json":
+        raise ReleaseError("Emergency candidate metadata URL does not match its release.")
+    try:
+        metadata = json.loads(_download_public_asset(metadata_url).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ReleaseError("Emergency candidate metadata is invalid.") from exc
+    if metadata.get("schema") != 1 or metadata.get("app_id") != app_id or metadata.get("package_name") != package:
+        raise ReleaseError("Emergency candidate belongs to another app or package.")
+    version_name, version_code = validate_version(str(metadata.get("version", "")), metadata.get("version_code"))
+    source_version_code = metadata.get("source_version_code", version_code)
+    if type(source_version_code) is not int or source_version_code <= 0:
+        raise ReleaseError("Emergency candidate source versionCode is invalid.")
+    if tag != candidate_tag(version_name, version_code, app_id):
+        raise ReleaseError("Emergency candidate tag does not match its version metadata.")
+    _require_version_code_advance(version_code, _max_installer_version_code(current, stable_code))
+    previous = current.get("emergency_patch")
+    previous_code = previous.get("version_code", 0) if isinstance(previous, dict) else 0
+    if type(previous_code) is int and previous_code > 0 and version_code <= previous_code:
+        raise ReleaseError("Emergency patch versionCode must advance beyond the active emergency patch.")
+    apk_name = str(metadata.get("apk_name", ""))
+    apk_asset = next((asset for asset in assets if asset.get("name") == apk_name), None)
+    apk_url = str(apk_asset.get("browser_download_url", "")) if apk_asset else ""
+    if not apk_name.endswith(".apk") or apk_url != prefix + urllib.parse.quote(apk_name, safe=""):
+        raise ReleaseError("Emergency candidate APK URL does not match its release asset.")
+    payload = _download_public_asset(apk_url)
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != metadata.get("sha256"):
+        raise ReleaseError("Emergency candidate APK SHA-256 does not match its release metadata.")
+    with tempfile.TemporaryDirectory(prefix="mobile-emergency-") as temp_name:
+        apk = Path(temp_name) / "emergency.apk"
+        apk.write_bytes(payload)
+        _verify_apk(apk, package, version_code)
+    updated = dict(current)
+    updated["emergency_patch"] = _emergency_patch_entry(
+        version_name, version_code, apk_url, digest, tag, message, stable_code,
+        source_version_code=source_version_code)
+    recovery_url = _publish_emergency_feed(mapping, app_id, package, updated["emergency_patch"], token)
+    try:
+        stable_url = _publish_stable_feed(mapping, app_id, updated, token)
+    except ReleaseError as exc:
+        # The independent app-repository feed is already live, so the installed
+        # recovery-aware client can still receive this mandatory package.
+        return f"Independent emergency feed published: {recovery_url}\nLegacy stable feed update failed: {exc}"
+    return f"Stable feed updated: {stable_url}\nIndependent emergency feed updated: {recovery_url}"
+
+
+def _clear_emergency_patch(project: Path) -> str:
+    app, mapping, _, _ = _load_identity(project)
+    _assert_publishable_tree(project)
+    app_id = str(app["app_id"])
+    package = str(app["application_id"])
+    current, _ = _stable_version(mapping, app_id, package)
+    token = _github_token()
+    result = "Stable feed unchanged."
+    if "emergency_patch" in current:
+        updated = dict(current)
+        updated.pop("emergency_patch", None)
+        result = _publish_stable_feed(mapping, app_id, updated, token)
+    disabled = {"enabled": False, "mandatory": False}
+    rescue_url = _publish_emergency_feed(mapping, app_id, package, disabled, token)
+    return f"Emergency patch disabled. Stable feed: {result}\nIndependent emergency feed: {rescue_url}"
+
+
+def _source_version_metadata(project: Path, source_ref: str) -> tuple[str, int]:
     if not SOURCE_REF_RE.fullmatch(source_ref):
         raise ReleaseError("Rollback source must be a Git commit, tag, or branch name without option syntax.")
     try:
@@ -404,55 +618,206 @@ def _source_version_details(project: Path, source_ref: str) -> tuple[str, int]:
     try:
         source = json.loads(raw.stdout.decode("utf-8"))
         version, _ = validate_version(str(source["version"]), 1)
-        source_code = source.get("version_code", 0)
-        if type(source_code) is not int or source_code < 0:
-            source_code = 0
+        source_code = source["version_code"]
+        if type(source_code) is not int or source_code <= 0:
+            raise ValueError("invalid source versionCode")
     except (UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise ReleaseError("Rollback source version.json contains an invalid version name.") from exc
+        raise ReleaseError("Rollback source version.json contains invalid version metadata.") from exc
     return version, source_code
 
 
-def _project_version_code(project: Path) -> int:
+def _resolve_source_commit(project: Path, source_ref: str) -> str:
+    if not SOURCE_REF_RE.fullmatch(source_ref):
+        raise ReleaseError("Source ref is not a supported local Git commit, tag, or branch.")
+    resolved = _git(project, "rev-parse", f"{source_ref}^{{commit}}")
+    if not re.fullmatch(r"[0-9a-f]{40,64}", resolved):
+        raise ReleaseError("Source ref did not resolve to an exact Git commit.")
+    return resolved
+
+
+def _verified_rollback_entry(project: Path, tag: str, token: str | None = None) -> dict[str, Any]:
+    app, mapping, _, _ = _load_identity(project)
+    app_id = str(app["app_id"])
+    package = str(app["application_id"])
+    owner, repo, _, _ = update_target(mapping, app_id)
+    if not re.fullmatch(r"candidate-" + re.escape(app_id) + r"-v[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}-[1-9][0-9]*", tag):
+        raise ReleaseError("Rollback catalog accepts only this app's candidate releases.")
+    auth = token or _github_token()
+    api = f"https://api.github.com/repos/{owner}/{repo}"
+    release = _api("GET", api + "/releases/tags/" + urllib.parse.quote(tag, safe=""), auth)
+    if not isinstance(release, dict) or release.get("draft") or not release.get("prerelease"):
+        raise ReleaseError("Rollback catalog accepts only published candidate prereleases.")
+    assets = release.get("assets", [])
+    prefix = f"https://github.com/{owner}/{repo}/releases/download/{tag}/"
+    metadata_asset = next((item for item in assets if item.get("name") == "release-metadata.json"), None)
+    metadata_url = str(metadata_asset.get("browser_download_url", "")) if metadata_asset else ""
+    if metadata_url != prefix + "release-metadata.json":
+        raise ReleaseError("Rollback candidate metadata URL does not match its release.")
     try:
-        data = json.loads((project / "version.json").read_text(encoding="utf-8"))
-        code = data.get("version_code", 0)
-        return code if type(code) is int and code > 0 else 0
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return 0
+        metadata = json.loads(_download_public_asset(metadata_url).decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ReleaseError("Rollback candidate metadata is invalid.") from exc
+    if metadata.get("schema") != 1 or metadata.get("app_id") != app_id or metadata.get("package_name") != package:
+        raise ReleaseError("Rollback candidate belongs to another app or package.")
+    version_name, install_code = validate_version(str(metadata.get("version", "")), metadata.get("version_code"))
+    source_code = metadata.get("source_version_code")
+    source_ref = str(metadata.get("source_ref", ""))
+    if (tag != candidate_tag(version_name, install_code, app_id)
+            or type(source_code) is not int or source_code <= 0
+            or not re.fullmatch(r"[0-9a-f]{40,64}", source_ref)):
+        raise ReleaseError("Rollback candidate does not identify a verifiable source version.")
+    if _resolve_source_commit(project, source_ref) != source_ref:
+        raise ReleaseError("Rollback candidate source commit is not present in this app repository.")
+    apk_name = str(metadata.get("apk_name", ""))
+    apk_asset = next((item for item in assets if item.get("name") == apk_name), None)
+    apk_url = str(apk_asset.get("browser_download_url", "")) if apk_asset else ""
+    if not apk_name.endswith(".apk") or apk_url != prefix + urllib.parse.quote(apk_name, safe=""):
+        raise ReleaseError("Rollback candidate APK URL does not match its release asset.")
+    payload = _download_public_asset(apk_url)
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != metadata.get("sha256"):
+        raise ReleaseError("Rollback candidate APK SHA-256 does not match release metadata.")
+    with tempfile.TemporaryDirectory(prefix="mobile-rollback-verify-") as temp_name:
+        apk = Path(temp_name) / "rollback.apk"
+        apk.write_bytes(payload)
+        _verify_apk(apk, package, install_code)
+    return {"version": version_name, "source_version_code": source_code,
+            "version_code": install_code, "source_ref": source_ref,
+            "apk_url": apk_url, "sha256": digest, "release_tag": tag}
 
 
-def _write_build_version(project: Path, version_name: str, version_code: int) -> None:
-    validate_version(version_name, version_code)
-    for relative in ("version.json", "app/src/main/assets/version.json"):
-        path = project / relative
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ReleaseError(f"Build source has no valid {relative} version metadata.") from exc
-        if not isinstance(value, dict) or value.get("schema") != 1:
-            raise ReleaseError(f"Build source {relative} has an unsupported version schema.")
-        value["version"] = version_name
-        value["version_code"] = version_code
-        path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+def _append_rollback_candidate(project: Path, tag: str) -> str:
+    app, mapping, _, _ = _load_identity(project)
+    app_id = str(app["app_id"])
+    package = str(app["application_id"])
+    current, stable_code = _stable_version(mapping, app_id, package)
+    token = _github_token()
+    entry = _verified_rollback_entry(project, tag, token)
+    required = _max_installer_version_code(current, stable_code)
+    if entry["version_code"] <= required:
+        raise ReleaseError("Rollback candidate versionCode must exceed every published installable version.")
+    entries = current.get("rollback_versions", [])
+    entries = [item for item in entries if isinstance(item, dict)
+               and item.get("source_ref") != entry["source_ref"]] if isinstance(entries, list) else []
+    entries.append(entry)
+    entries.sort(key=lambda item: item.get("source_version_code", 0), reverse=True)
+    updated = dict(current)
+    updated["rollback_versions"] = entries[:MAX_ROLLBACK_VERSIONS]
+    return _publish_stable_feed(mapping, app_id, updated, token)
+
+
+def _refresh_rollback_catalog(project: Path, current_feed: dict[str, Any],
+                              next_stable_version_code: int, next_source_ref: str,
+                              token: str) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    raw_entries = current_feed.get("rollback_versions", [])
+    if isinstance(raw_entries, list):
+        for item in raw_entries:
+            if (isinstance(item, dict) and re.fullmatch(r"[0-9a-f]{40,64}", str(item.get("source_ref", "")))
+                    and type(item.get("source_version_code")) is int and item["source_version_code"] > 0
+                    and isinstance(item.get("version"), str)):
+                sources.append({"version": item["version"], "source_version_code": item["source_version_code"],
+                                "source_ref": item["source_ref"]})
+    current_source_ref = str(current_feed.get("source_ref", ""))
+    current_source_code = current_feed.get("source_version_code", current_feed.get("version_code"))
+    if (re.fullmatch(r"[0-9a-f]{40,64}", current_source_ref)
+            and type(current_source_code) is int and current_source_code > 0
+            and isinstance(current_feed.get("version"), str)):
+        sources.append({"version": current_feed["version"], "source_version_code": current_source_code,
+                        "source_ref": current_source_ref})
+    unique: dict[str, dict[str, Any]] = {}
+    for source in sources:
+        if source["source_ref"] != next_source_ref:
+            unique[source["source_ref"]] = source
+    ordered = sorted(unique.values(), key=lambda item: item["source_version_code"], reverse=True)[:MAX_ROLLBACK_VERSIONS]
+    entries: list[dict[str, Any]] = []
+    for offset, source in enumerate(ordered, start=1):
+        install_code = next_stable_version_code + offset
+        _candidate(project, source["version"], install_code, source["source_ref"],
+                   source_version_code=source["source_version_code"])
+        tag = candidate_tag(source["version"], install_code, str(_load_identity(project)[0]["app_id"]))
+        entries.append(_verified_rollback_entry(project, tag, token))
+    return entries
 
 
 def _rollback_candidate(project: Path, source_ref: str) -> tuple[str, str, int]:
     if not SOURCE_REF_RE.fullmatch(source_ref):
         raise ReleaseError("Rollback source must be a Git commit, tag, or branch name without option syntax.")
-    app, mapping, _, _ = _load_identity(project)
+    app, _, _, _ = _load_identity(project)
     app_id = str(app["app_id"])
     package = str(app["application_id"])
     _assert_publishable_tree(project)
-    _, stable_code = _stable_version(mapping, app_id, package)
-    if stable_code >= 2_100_000_000:
+    current, stable_code = _stable_version(project, app_id, package)
+    required_code = _max_installer_version_code(current, stable_code)
+    if required_code >= 2_100_000_000:
         raise ReleaseError("Android versionCode limit reached; a rollback update cannot be created.")
-    version_name, _ = _source_version_details(project, source_ref)
-    version_code = max(stable_code, _project_version_code(project)) + 1
-    candidate_url = _candidate(project, version_name, version_code, source_ref)
+    version_name, _ = _source_version_metadata(project, source_ref)
+    version_code = required_code + 1
+    resolved_source = _resolve_source_commit(project, source_ref)
+    candidate_url = _candidate(project, version_name, version_code, resolved_source)
+    _append_rollback_candidate(project, candidate_tag(version_name, version_code, app_id))
     return candidate_url, version_name, version_code
 
 
-def _verify_apk(apk: Path, package_name: str, version_code: int) -> str:
+def _forced_source(project: Path, current: dict[str, Any], selector: str) -> tuple[str, str, int]:
+    """Resolve a selected historical source by version label/code, or exact Git ref."""
+    if not SOURCE_REF_RE.fullmatch(selector):
+        raise ReleaseError("Choose a listed source version, commit, or tag without option syntax.")
+    catalog: list[dict[str, Any]] = []
+    entries = current.get("rollback_versions", [])
+    if isinstance(entries, list):
+        catalog.extend(item for item in entries if isinstance(item, dict))
+    if (isinstance(current.get("source_ref"), str)
+            and type(current.get("source_version_code")) is int
+            and isinstance(current.get("version"), str)):
+        catalog.append({"source_ref": current["source_ref"],
+                        "source_version_code": current["source_version_code"],
+                        "version": current["version"]})
+    matches = [item for item in catalog
+               if (item.get("version") == selector
+                   or (selector.isdecimal() and str(item.get("source_version_code")) == str(int(selector))))
+               and type(item.get("source_version_code")) is int
+               and item["source_version_code"] > 0
+               and re.fullmatch(r"[0-9a-f]{40,64}", str(item.get("source_ref", "")))]
+    unique = {str(item["source_ref"]): item for item in matches}
+    if len(unique) > 1:
+        raise ReleaseError("That source version is ambiguous in the release history; use its exact commit.")
+    if unique:
+        item = next(iter(unique.values()))
+        source_ref = str(item["source_ref"])
+        if _resolve_source_commit(project, source_ref) != source_ref:
+            raise ReleaseError("The selected historical source commit is not present in this repository.")
+        version_name, source_code = _source_version_metadata(project, source_ref)
+        if version_name != item["version"] or source_code != item["source_version_code"]:
+            raise ReleaseError("The selected history entry does not match its source commit metadata.")
+        return source_ref, version_name, source_code
+    if selector.isdecimal():
+        raise ReleaseError("That source version is not in this app's verified release history.")
+    source_ref = _resolve_source_commit(project, selector)
+    version_name, source_code = _source_version_metadata(project, source_ref)
+    return source_ref, version_name, source_code
+
+
+def _force_update(project: Path, source_selector: str, message: str = "") -> str:
+    """Rebuild a selected old source at a new Android versionCode and force it via AutoUpdate."""
+    app, _, _, _ = _load_identity(project)
+    app_id = str(app["app_id"])
+    _assert_publishable_tree(project)
+    current, stable_code = _stable_version(project, app_id, str(app["application_id"]))
+    source_ref, version_name, source_code = _forced_source(project, current, source_selector)
+    required_code = _max_installer_version_code(current, stable_code)
+    if required_code >= 2_100_000_000:
+        raise ReleaseError("Android versionCode limit reached; a forced update cannot be created.")
+    install_code = required_code + 1
+    _candidate(project, version_name, install_code, source_ref, source_version_code=source_code)
+    tag = candidate_tag(version_name, install_code, app_id)
+    result = _publish_emergency_patch(project, tag, message)
+    return (f"Forced AutoUpdate published for source {version_name} (source versionCode {source_code}); "
+            f"Android install versionCode {install_code}. {result}")
+
+
+def _verify_apk(apk: Path, package_name: str, version_code: int,
+                expected_certificate_sha256: str = "") -> str:
     if not apk.is_file() or not 0 < apk.stat().st_size <= MAX_APK_BYTES:
         raise ReleaseError("Built APK is missing or outside the allowed size.")
     build_tools = TOOLCHAIN / "android-sdk" / "build-tools" / "36.0.0"
@@ -460,7 +825,14 @@ def _verify_apk(apk: Path, package_name: str, version_code: int) -> str:
     aapt = build_tools / "aapt.exe"
     if not apksigner.is_file() or not aapt.is_file():
         raise ReleaseError("Bundled Android APK verification tools are missing.")
-    _run([str(_tool("java")), "-Xmx1G", "-jar", str(apksigner), "verify", "--verbose", str(apk)])
+    signer_output = _run([str(_tool("java")), "-Xmx1G", "-jar", str(apksigner),
+                          "verify", "--verbose", "--print-certs", str(apk)])
+    expected = _normalize_certificate_sha256(expected_certificate_sha256)
+    if expected:
+        actual = {_normalize_certificate_sha256(value) for value in re.findall(
+            r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F:]+)", signer_output)}
+        if expected not in actual:
+            raise ReleaseError("Built APK signing certificate does not match the installed app; update was not published.")
     badging = _run([str(aapt), "dump", "badging", str(apk)])
     match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'", badging, re.M)
     if not match or match.group(1) != package_name or int(match.group(2)) != version_code:
@@ -469,8 +841,9 @@ def _verify_apk(apk: Path, package_name: str, version_code: int) -> str:
     return digest
 
 
-def _build_environment(app_id: str, version_name: str, version_code: int) -> dict[str, str]:
-    key, alias, password = ensure_signing_key(app_id)
+def _build_environment(app_id: str, version_name: str, version_code: int,
+                       expected_certificate_sha256: str = "") -> dict[str, str]:
+    key, alias, password = ensure_signing_key(app_id, expected_certificate_sha256)
     env = os.environ.copy()
     env.update({
         "JAVA_HOME": str(TOOLCHAIN / "jdk17" / "jdk-17.0.21+9"),
@@ -483,16 +856,13 @@ def _build_environment(app_id: str, version_name: str, version_code: int) -> dic
         "ANDROID_KEYSTORE_PASSWORD": password,
         "ANDROID_KEY_ALIAS": alias,
         "ANDROID_KEY_PASSWORD": password,
-        "MA_LEGACY_KEYSTORE": str(key),
-        "MA_LEGACY_KEY_ALIAS": alias,
-        "MA_LEGACY_STORE_PASSWORD": password,
-        "MA_LEGACY_KEY_PASSWORD": password,
     })
     env["PATH"] = str(Path(env["JAVA_HOME"]) / "bin") + os.pathsep + str(TOOLCHAIN / "android-sdk" / "platform-tools") + os.pathsep + env.get("PATH", "")
     return env
 
 
-def _candidate(project: Path, version_name: str, version_code: int, source_ref: str | None) -> str:
+def _candidate(project: Path, version_name: str, version_code: int, source_ref: str | None,
+               *, source_version_code: int | None = None) -> str:
     validate_version(version_name, version_code)
     if source_ref is not None and not SOURCE_REF_RE.fullmatch(source_ref):
         raise ReleaseError("Rollback source must be a Git commit, tag, or branch name without option syntax.")
@@ -500,11 +870,18 @@ def _candidate(project: Path, version_name: str, version_code: int, source_ref: 
     base_commit = _assert_publishable_tree(project)
     app_id = str(app["app_id"])
     update_owner, update_repo, _, _ = update_target(mapping, app_id)
-    _, stable_code = _stable_version(mapping, app_id, str(app["application_id"]))
-    _require_version_code_advance(version_code, stable_code)
-    if source_ref is None and version_code < _project_version_code(project):
-        raise ReleaseError("versionCode must not be lower than this project's current versionCode.")
-    ref = source_ref or base_commit
+    current_feed, stable_code = _stable_version(mapping, app_id, str(app["application_id"]))
+    required_code = _max_installer_version_code(current_feed, stable_code)
+    _require_version_code_advance(version_code, required_code)
+    ref = _resolve_source_commit(project, source_ref or base_commit)
+    source_code = version_code
+    if source_ref is not None:
+        if source_version_code is None:
+            _, source_code = _source_version_metadata(project, ref)
+        elif type(source_version_code) is not int or source_version_code <= 0:
+            raise ReleaseError("Rollback source versionCode must be positive.")
+        else:
+            source_code = source_version_code
     tag = candidate_tag(version_name, version_code, app_id)
     token = _github_token()
     api = f"https://api.github.com/repos/{update_owner}/{update_repo}"
@@ -512,28 +889,19 @@ def _candidate(project: Path, version_name: str, version_code: int, source_ref: 
     with tempfile.TemporaryDirectory(prefix="siny-mobile-release-") as temp_name:
         build_root = Path(temp_name) / "project"
         _extract_archive(project, ref, build_root)
-        _write_build_version(build_root, version_name, version_code)
+        expected_signer = str(app.get("signing_certificate_sha256", ""))
+        env = _build_environment(str(app["app_id"]), version_name, version_code, expected_signer)
         build_script = build_root / "build-mobile.cmd"
         if not build_script.is_file():
-            shared_builder = project / "build-mobile.cmd"
-            if not shared_builder.is_file():
-                raise ReleaseError("Shared isolated Android build command is missing.")
-            shutil.copy2(shared_builder, build_script)
-        env = _build_environment(str(app["app_id"]), version_name, version_code)
+            raise ReleaseError("Generated app does not contain the isolated Android build command.")
         command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(build_script), "release"]
         _run(command, cwd=build_root, env=env)
         apk = build_root / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
-        digest = _verify_apk(apk, str(app["application_id"]), version_code)
+        digest = _verify_apk(apk, str(app["application_id"]), version_code, expected_signer)
         asset_name = f"{mapping['repository_name']}-{version_name}-{version_code}.apk"
         metadata = build_release_metadata(str(app["app_id"]), str(app["application_id"]),
-                                          version_name, version_code, asset_name, digest)
-        if source_ref is not None:
-            source_name, source_code = _source_version_details(project, source_ref)
-            metadata["rollback_source"] = {
-                "ref": source_ref,
-                "version": source_name,
-                "source_version_code": source_code,
-            }
+                                          version_name, version_code, asset_name, digest,
+                                          ref, source_code)
         request_data = {"tag_name": tag, "target_commitish": "main", "name": tag,
                         "body": "Basic Tool signed Android candidate. Promote to stable only after device verification.",
                         "draft": True, "prerelease": True}
@@ -585,7 +953,7 @@ def _promote(project: Path, tag: str) -> str:
     version_name, version_code = validate_version(str(metadata.get("version", "")), metadata.get("version_code"))
     if tag != candidate_tag(version_name, version_code, app_id):
         raise ReleaseError("Candidate tag does not match the version metadata.")
-    _require_version_code_advance(version_code, stable_code)
+    _require_version_code_advance(version_code, _max_installer_version_code(current_feed, stable_code))
     apk_asset = next((x for x in assets if x.get("name") == metadata.get("apk_name")), None)
     if not apk_asset:
         raise ReleaseError("Candidate APK asset is missing.")
@@ -599,85 +967,25 @@ def _promote(project: Path, tag: str) -> str:
     with tempfile.TemporaryDirectory(prefix="siny-mobile-promote-") as temp_name:
         apk = Path(temp_name) / "candidate.apk"
         apk.write_bytes(payload)
-        _verify_apk(apk, package, version_code)
+        _verify_apk(apk, package, version_code, str(app.get("signing_certificate_sha256", "")))
     new_feed = dict(current_feed)
     new_feed.update({"version": version_name, "version_code": version_code,
                      "apk_url": apk_url, "sha256": digest, "release_tag": tag})
-    rollback_versions = current_feed.get("rollback_versions", [])
-    if isinstance(rollback_versions, list):
-        new_feed["rollback_versions"] = [item for item in rollback_versions
-                                         if isinstance(item, dict)
-                                         and _positive_int(item.get("version_code"), 0) > version_code]
-    return _publish_stable_feed(mapping, app_id, new_feed, token)
-
-
-def _positive_int(value: Any, default: int = 0) -> int:
-    return value if type(value) is int and value > 0 else default
-
-
-def _register_rollback(project: Path, tag: str) -> str:
-    app, mapping, _, _ = _load_identity(project)
-    _assert_publishable_tree(project)
-    app_id = str(app["app_id"])
-    package = str(app["application_id"])
-    current_feed, stable_code = _stable_version(mapping, app_id, package)
-    owner, repo, _, _ = update_target(mapping, app_id)
-    if not re.fullmatch(r"candidate-" + re.escape(app_id) + r"-v[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}-[1-9][0-9]*", tag):
-        raise ReleaseError("Select an MA rollback candidate tag.")
-    token = _github_token()
-    api = f"https://api.github.com/repos/{owner}/{repo}"
-    release = _api("GET", api + "/releases/tags/" + urllib.parse.quote(tag, safe=""), token)
-    if not isinstance(release, dict) or release.get("draft") or not release.get("prerelease"):
-        raise ReleaseError("Rollback registration accepts only a published candidate prerelease.")
-    assets = release.get("assets", [])
-    metadata_asset = next((asset for asset in assets if asset.get("name") == "release-metadata.json"), None)
-    if not metadata_asset:
-        raise ReleaseError("Rollback candidate has no release-metadata.json asset.")
-    prefix = f"https://github.com/{owner}/{repo}/releases/download/{tag}/"
-    metadata_url = str(metadata_asset.get("browser_download_url", ""))
-    if metadata_url != prefix + "release-metadata.json":
-        raise ReleaseError("Rollback candidate metadata URL does not match the selected release.")
-    try:
-        metadata = json.loads(_download_public_asset(metadata_url).decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise ReleaseError("Rollback candidate metadata is invalid.") from exc
-    if metadata.get("schema") != 1 or metadata.get("app_id") != app_id or metadata.get("package_name") != package:
-        raise ReleaseError("Rollback candidate belongs to another app or package.")
-    source = metadata.get("rollback_source")
-    if not isinstance(source, dict) or not SOURCE_REF_RE.fullmatch(str(source.get("ref", ""))):
-        raise ReleaseError("Candidate was not built from an identified historical app source.")
-    source_version, _ = validate_version(str(source.get("version", "")), 1)
-    source_code = source.get("source_version_code", 0)
-    if type(source_code) is not int or source_code < 0:
-        raise ReleaseError("Rollback source versionCode is invalid.")
-    version_name, version_code = validate_version(str(metadata.get("version", "")), metadata.get("version_code"))
-    if tag != candidate_tag(version_name, version_code, app_id) or version_code <= stable_code:
-        raise ReleaseError("Rollback candidate tag or install versionCode is invalid.")
-    apk_name = str(metadata.get("apk_name", ""))
-    apk_asset = next((asset for asset in assets if asset.get("name") == apk_name), None)
-    apk_url = str(apk_asset.get("browser_download_url", "")) if apk_asset else ""
-    if not apk_name.endswith(".apk") or apk_url != prefix + urllib.parse.quote(apk_name, safe=""):
-        raise ReleaseError("Rollback candidate APK URL does not match its release asset.")
-    apk_payload = _download_public_asset(apk_url)
-    digest = hashlib.sha256(apk_payload).hexdigest()
-    if digest != metadata.get("sha256"):
-        raise ReleaseError("Rollback candidate APK SHA-256 does not match its release metadata.")
-    with tempfile.TemporaryDirectory(prefix="siny-mobile-rollback-register-") as temp_name:
-        apk = Path(temp_name) / "rollback.apk"
-        apk.write_bytes(apk_payload)
-        _verify_apk(apk, package, version_code)
-    entries = current_feed.get("rollback_versions", [])
-    if not isinstance(entries, list):
-        entries = []
-    retained = [item for item in entries if isinstance(item, dict)
-                and _positive_int(item.get("version_code"), 0) > stable_code
-                and item.get("release_tag") != tag]
-    retained.append({"version": source_version, "source_version_code": source_code,
-                     "version_code": version_code, "apk_url": apk_url,
-                     "sha256": digest, "release_tag": tag})
-    retained.sort(key=lambda item: _positive_int(item.get("source_version_code"), 0), reverse=True)
-    new_feed = dict(current_feed)
-    new_feed["rollback_versions"] = retained
+    new_feed.setdefault("stable_source_version_code",
+                        current_feed.get("source_version_code", stable_code))
+    source_ref = str(metadata.get("source_ref", ""))
+    source_version_code = metadata.get("source_version_code")
+    if re.fullmatch(r"[0-9a-f]{40,64}", source_ref) and type(source_version_code) is int and source_version_code > 0:
+        if _resolve_source_commit(project, source_ref) != source_ref:
+            raise ReleaseError("Candidate source commit is not present in this app repository.")
+        new_feed["source_ref"] = source_ref
+        new_feed["source_version_code"] = source_version_code
+        new_feed["rollback_versions"] = _refresh_rollback_catalog(
+            project, current_feed, version_code, source_ref, token)
+    emergency = current_feed.get("emergency_patch")
+    emergency_code = emergency.get("version_code", 0) if isinstance(emergency, dict) else 0
+    if type(emergency_code) is int and emergency_code <= version_code:
+        new_feed.pop("emergency_patch", None)
     return _publish_stable_feed(mapping, app_id, new_feed, token)
 
 
@@ -688,12 +996,22 @@ def main(argv: list[str] | None = None) -> int:
     candidate.add_argument("version_name")
     candidate.add_argument("version_code", type=int)
     candidate.add_argument("source_ref", nargs="?", help="optional old Git commit/tag to rebuild for a rollback")
-    rollback = sub.add_parser("rollback", help="rebuild an older source as a higher-version candidate; stable feed is unchanged")
+    rollback = sub.add_parser("rollback", help="build a higher-version rollback package and add it to the app's rollback list")
     rollback.add_argument("source_ref", help="old app commit or tag to rebuild")
     promote = sub.add_parser("promote", help="verify an uploaded candidate and publish it to the stable update feed")
     promote.add_argument("tag")
-    register_rollback = sub.add_parser("register-rollback", help="add a verified historical-source candidate to the app's rollback list")
-    register_rollback.add_argument("tag")
+    mark_stable = sub.add_parser("mark-stable", help="mark the verified source version as the stable rollback target")
+    mark_stable.add_argument("source_version_code", type=int)
+    emergency = sub.add_parser("emergency", help="publish a verified candidate as a mandatory emergency patch")
+    emergency.add_argument("tag")
+    emergency.add_argument("--message", default="", help="short reason shown with the required patch")
+    force_update = sub.add_parser(
+        "force-update",
+        help="rebuild a selected historical source at a higher Android versionCode and force it through AutoUpdate",
+    )
+    force_update.add_argument("source_selector", help="verified source version name/code, commit, or tag")
+    force_update.add_argument("--message", default="", help="short reason shown with the required update")
+    sub.add_parser("clear-emergency", help="remove the active mandatory emergency patch")
     args = parser.parse_args(argv)
     try:
         project = ROOT.resolve()
@@ -701,9 +1019,15 @@ def main(argv: list[str] | None = None) -> int:
             result = _candidate(project, args.version_name, args.version_code, args.source_ref)
         elif args.command == "rollback":
             url, version_name, version_code = _rollback_candidate(project, args.source_ref)
-            result = f"{url}\nRollback candidate: {version_name} (versionCode {version_code}); stable feed unchanged."
-        elif args.command == "register-rollback":
-            result = _register_rollback(project, args.tag)
+            result = f"{url}\nRollback option added: {version_name} (install versionCode {version_code}); active version unchanged."
+        elif args.command == "mark-stable":
+            result = _mark_stable(project, args.source_version_code)
+        elif args.command == "emergency":
+            result = _publish_emergency_patch(project, args.tag, args.message)
+        elif args.command == "force-update":
+            result = _force_update(project, args.source_selector, args.message)
+        elif args.command == "clear-emergency":
+            result = _clear_emergency_patch(project)
         else:
             result = _promote(project, args.tag)
         print(result)

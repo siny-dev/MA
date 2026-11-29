@@ -15,8 +15,8 @@ public final class MobileJobs {
         JobScheduler scheduler=(JobScheduler)context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         boolean remoteSyncConfigured;
         try {
-            remoteSyncConfigured = !new SecureSettings(context, com.siny.mobilebasic.AppIdentity.APP_ID)
-                    .serverUrl().trim().isEmpty();
+            SecureSettings settings = new SecureSettings(context, com.siny.mobilebasic.AppIdentity.APP_ID);
+            remoteSyncConfigured = !settings.repository().trim().isEmpty() && !settings.githubToken().trim().isEmpty();
         } catch (RuntimeException e) {
             remoteSyncConfigured = false;
         }

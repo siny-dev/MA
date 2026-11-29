@@ -6,6 +6,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.siny.mobilebasic.modules.AutoSyncModule;
 import com.siny.mobilebasic.modules.AutoUpdateModule;
+import com.siny.mobilebasic.modules.GitHubContentsRepository;
 
 import org.junit.Test;
 
@@ -40,17 +41,10 @@ public final class ModuleContractTest {
         assertTrue(AutoUpdateModule.safeMessage(new SecurityException("APK signing certificate does not match the installed app")).contains("서명 인증서"));
     }
 
-    @Test public void autoSyncAcceptsHttpsAndDebugLoopbackOnly() {
-        AutoSyncModule.validateEndpoint("https://sync.example.test", false);
-        AutoSyncModule.validateEndpoint("http://127.0.0.1:18765", true);
-        AutoSyncModule.validateEndpoint("http://10.0.2.2:18765", true);
-        assertThrows(IllegalArgumentException.class, () -> AutoSyncModule.validateEndpoint("http://sync.example.test", false));
-        assertThrows(IllegalArgumentException.class, () -> AutoSyncModule.validateEndpoint("http://10.0.2.2:18765", false));
-    }
-
-    @Test public void autoSyncRejectsPathsQueriesFragmentsAndCredentials() {
-        assertThrows(IllegalArgumentException.class, () -> AutoSyncModule.validateEndpoint("https://sync.example.test/v1", false));
-        assertThrows(IllegalArgumentException.class, () -> AutoSyncModule.validateEndpoint("https://sync.example.test?token=x", false));
-        assertThrows(IllegalArgumentException.class, () -> AutoSyncModule.validateEndpoint("https://user:secret@sync.example.test", false));
+    @Test public void autoSyncRequiresAnOnlineGithubRepositoryIdentity() {
+        assertTrue(GitHubContentsRepository.isValidRepository("siny-dev/autosync-ma-test"));
+        assertFalse(GitHubContentsRepository.isValidRepository("https://192.168.50.109:25599"));
+        assertFalse(GitHubContentsRepository.isValidRepository("siny-dev/autosync/extra"));
+        assertFalse(GitHubContentsRepository.isValidRepository("../owner/repo"));
     }
 }

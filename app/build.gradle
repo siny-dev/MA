@@ -1,10 +1,21 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+
 plugins {
     id 'com.android.application'
 }
 
-def currentVersion = new groovy.json.JsonSlurper().parse(file('../version.json'))
-def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: currentVersion.version_code).toString().toInteger()
-def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: currentVersion.version).toString()
+def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: '1029').toString().toInteger()
+def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: '1.0.042').toString()
+def instrumentationArgs = [
+    localUpdateManifestUrl: System.getenv('LOCAL_UPDATE_MANIFEST_URL') ?: '',
+    localUpdateVersionCode: System.getenv('LOCAL_UPDATE_VERSION_CODE') ?: '7',
+    localForceVersion: System.getenv('LOCAL_FORCE_VERSION') ?: '',
+    localForceVersionCode: System.getenv('LOCAL_FORCE_VERSION_CODE') ?: '0'
+]
+def selectedInstrumentationTest = System.getenv('LOCAL_UPDATE_TEST_CLASS')
+if (selectedInstrumentationTest) instrumentationArgs['class'] = selectedInstrumentationTest
 def releaseSigningValues = [
     System.getenv('ANDROID_KEYSTORE_PATH'),
     System.getenv('ANDROID_KEYSTORE_PASSWORD'),
@@ -24,10 +35,7 @@ android {
         versionCode appVersionCode
         versionName appVersionName
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-    }
-
-    buildFeatures {
-        buildConfig true
+        testInstrumentationRunnerArguments instrumentationArgs
     }
 
     compileOptions {
@@ -57,6 +65,36 @@ android {
         unitTests.returnDefaultValues = true
     }
 }
+
+def autosyncProvisionAssets = layout.buildDirectory.dir('generated/autosync-provision/assets').get().asFile
+android.sourceSets.main.assets.srcDir(autosyncProvisionAssets)
+
+def autosyncProvisionOutput = layout.buildDirectory.file('generated/autosync-provision/assets/autosync-provision.json')
+tasks.register('generateAutoSyncProvisioningAsset') {
+    def appMetadata = rootProject.file('mobile-app.json')
+    inputs.file(appMetadata)
+    outputs.file(autosyncProvisionOutput)
+    doLast {
+        if (!appMetadata.isFile()) throw new GradleException('MA app identity metadata is missing.')
+        def app = new JsonSlurper().parse(appMetadata)
+        String appId = (app.app_id ?: '').toString().trim()
+        def sync = app.sync instanceof Map ? app.sync : [:]
+        String mode = (sync.mode ?: '').toString()
+        String repository = (sync.repository ?: '').toString().trim()
+        String branch = (sync.branch ?: '').toString().trim()
+        String dataPath = (sync.data_path ?: '').toString().trim()
+        if (!appId.matches(/[a-z0-9][a-z0-9._-]{0,63}/) || mode != 'github-repository' ||
+                repository != "siny-dev/autosync-${appId}" || branch != 'main' || dataPath != "space/${appId}/state.json") {
+            throw new GradleException('MA AutoSync must use its per-app online GitHub data repository.')
+        }
+        File output = autosyncProvisionOutput.get().asFile
+        output.parentFile.mkdirs()
+        output.setText(JsonOutput.prettyPrint(JsonOutput.toJson([
+                schema: 2, app_id: appId, repository: repository, branch: branch, data_path: dataPath
+        ])) + '\n', 'UTF-8')
+    }
+}
+tasks.named('preBuild').configure { dependsOn('generateAutoSyncProvisioningAsset') }
 
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     doFirst {

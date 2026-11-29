@@ -14,7 +14,7 @@ public final class SyncJobService extends JobService {
             MobileStore store=null;
             try{
                 SecureSettings settings=new SecureSettings(this,AppIdentity.APP_ID);
-                if(settings.serverUrl().trim().isEmpty()) return;
+                if(settings.repository().trim().isEmpty() || settings.githubToken().trim().isEmpty()) return;
                 store=new MobileStore(this);
                 new AutoSyncModule(this,store,settings).syncOnce();
             }finally{

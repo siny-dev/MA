@@ -14,7 +14,6 @@ import android.provider.Settings;
 import com.siny.mobilebasic.AppIdentity;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -40,13 +39,22 @@ public final class AutoUpdateModule {
     public static final int API_MAJOR = 1;
     public static final long FOREGROUND_INTERVAL_MS = 10L * 60L * 1000L;
     public static final long BACKGROUND_INTERVAL_MS = 15L * 60L * 1000L;
-    private static final int MAX_MANIFEST_BYTES = 256 * 1024;
+    private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
     private static final long MAX_APK_BYTES = 256L * 1024L * 1024L;
     private static final Object UPDATE_LOCK = new Object();
     private final Context context;
     private final SecureSettings settings;
+    private final String emergencyUpdateManifestUrl;
 
-    public AutoUpdateModule(Context context,SecureSettings settings){this.context=context.getApplicationContext();this.settings=settings;}
+    public AutoUpdateModule(Context context,SecureSettings settings){
+        this(context,settings,settings.emergencyUpdateManifestUrl());
+    }
+
+    AutoUpdateModule(Context context,SecureSettings settings,String emergencyUpdateManifestUrl){
+        this.context=context.getApplicationContext();
+        this.settings=settings;
+        this.emergencyUpdateManifestUrl=emergencyUpdateManifestUrl==null?"":emergencyUpdateManifestUrl.trim();
+    }
 
     public Result checkAndDownload(){
         synchronized(UPDATE_LOCK){return checkAndDownloadLocked();}
@@ -54,24 +62,101 @@ public final class AutoUpdateModule {
 
     private Result checkAndDownloadLocked(){
         String manifestUrl=settings.updateManifestUrl().trim();
-        if(manifestUrl.isEmpty())return new Result("not-configured","앱별 업데이트 manifest 주소가 설정되지 않았습니다.",0L);
-        File temporary=null;
         try{
+            // Recovery is checked first from the app's independent repository. A broken or stale
+            // AutoUpdate stable feed must not hide an explicitly published recovery package.
+            Result recovery = checkEmergencyFeed(emergencyUpdateManifestUrl);
+            if (recovery != null) return recovery;
+            if(manifestUrl.isEmpty())return new Result("not-configured","앱별 업데이트 manifest 주소가 설정되지 않았습니다.",0L);
             validateUrl(manifestUrl,isDebuggable());
             JSONObject manifest=new JSONObject(readUrl(manifestUrl,MAX_MANIFEST_BYTES));
-            long schema=manifest.getLong("schema"),version=manifest.getLong("version_code");
-            String appId=manifest.getString("app_id"),packageName=manifest.getString("package_name");
-            String versionName=manifest.getString("version"),apkUrl=manifest.getString("apk_url"),sha=manifest.getString("sha256").toLowerCase(Locale.ROOT);
-            if(schema!=1||version<=0||versionName.trim().isEmpty()||!"android".equals(manifest.optString("platform"))||!AppIdentity.APP_ID.equals(appId)||!context.getPackageName().equals(packageName))return new Result("blocked","업데이트 앱 식별자가 일치하지 않습니다.",0L);
-            if(version<=installedVersionCode())return new Result("up-to-date","최신 버전입니다.",version,versionName);
-            return downloadAndPrepare(version,versionName,apkUrl,sha,"update");
+            if(manifest.optLong("schema",-1L)!=1||!"android".equals(manifest.optString("platform"))
+                    ||!AppIdentity.APP_ID.equals(manifest.optString("app_id"))
+                    ||!context.getPackageName().equals(manifest.optString("package_name")))
+                return new Result("blocked","업데이트 앱 식별자가 일치하지 않습니다.",0L);
+            long installed=installedVersionCode();
+            JSONObject emergency=manifest.optJSONObject("emergency_patch");
+            if(emergency!=null&&emergency.optBoolean("enabled",false)){
+                String emergencyName=emergency.optString("version","").trim();
+                long emergencyCode=emergency.optLong("version_code",0L);
+                String emergencyUrl=emergency.optString("apk_url","").trim();
+                String emergencySha=emergency.optString("sha256","").toLowerCase(Locale.ROOT);
+                if(!emergency.optBoolean("mandatory",false)||emergencyName.isEmpty()||emergencyCode<=0
+                        ||!emergencySha.matches("[0-9a-f]{64}"))
+                    return new Result("blocked","긴급패치 정보가 올바르지 않아 앱 보호를 위해 중단했습니다.",0L);
+                validateUrl(emergencyUrl,isDebuggable());
+                if(emergencyCode>installed)
+                    return downloadAndPrepare(emergencyCode,emergencyName,emergencyUrl,emergencySha,"emergency",true,
+                            safeEmergencyMessage(emergency.optString("message","")));
+            }
+            long version=manifest.getLong("version_code");
+            String versionName=manifest.getString("version").trim();
+            String apkUrl=manifest.getString("apk_url").trim();
+            String sha=manifest.getString("sha256").toLowerCase(Locale.ROOT);
+            if(version<=0||versionName.isEmpty())return new Result("blocked","업데이트 버전 정보가 올바르지 않습니다.",0L);
+            if(version<=installed)return new Result("up-to-date","최신 버전입니다.",version,versionName);
+            return downloadAndPrepare(version,versionName,apkUrl,sha,"update",false);
         }catch(Exception e){
-            if(temporary!=null&&temporary.exists())temporary.delete();
             return new Result("error",safeMessage(e),0L);
         }
     }
 
-    public RollbackCatalog getRollbackCatalog() throws IOException, JSONException, PackageManager.NameNotFoundException {
+    private Result checkEmergencyFeed(String emergencyUrl) {
+        if (emergencyUrl == null || emergencyUrl.isEmpty()
+                || emergencyUrl.equals(settings.updateManifestUrl().trim())) return null;
+        final JSONObject feed;
+        try {
+            validateUrl(emergencyUrl, isDebuggable());
+            feed = new JSONObject(readUrl(emergencyUrl, MAX_MANIFEST_BYTES));
+        } catch (Exception unavailable) {
+            // A missing recovery command is normal; continue with the regular update feed.
+            return null;
+        }
+        final EmergencyPatch patch;
+        try {
+            patch = parseEmergencyPatch(feed, AppIdentity.APP_ID, context.getPackageName());
+        } catch (IOException invalid) {
+            return new Result("blocked", safeMessage(invalid), 0L);
+        }
+        if (patch == null) return null;
+        try {
+            validateUrl(patch.apkUrl, isDebuggable());
+            if (patch.versionCode > installedVersionCode())
+                return downloadAndPrepare(patch.versionCode, patch.versionName, patch.apkUrl,
+                        patch.sha256, "emergency", true, safeEmergencyMessage(patch.message));
+            return null;
+        } catch (Exception invalid) {
+            return new Result("blocked", safeMessage(invalid), 0L);
+        }
+    }
+
+    static EmergencyPatch parseEmergencyPatch(JSONObject feed, String expectedAppId,
+                                               String expectedPackageName) throws IOException {
+        JSONObject patch = feed.optJSONObject("emergency_patch");
+        if (patch == null || !patch.optBoolean("enabled", false)) return null;
+        if (feed.optLong("schema", -1L) != 1L || !"android".equals(feed.optString("platform"))
+                || !expectedAppId.equals(feed.optString("app_id"))
+                || !expectedPackageName.equals(feed.optString("package_name")))
+            throw new IOException("긴급패치 앱 식별자가 일치하지 않습니다.");
+        String name = patch.optString("version", "").trim();
+        long code = patch.optLong("version_code", 0L);
+        String apk = patch.optString("apk_url", "").trim();
+        String sha = patch.optString("sha256", "").toLowerCase(Locale.ROOT);
+        if (!patch.optBoolean("mandatory", false) || name.isEmpty() || code <= 0
+                || !sha.matches("[0-9a-f]{64}") || apk.isEmpty())
+            throw new IOException("긴급패치 정보가 올바르지 않아 앱 보호를 위해 중단했습니다.");
+        return new EmergencyPatch(name, code, apk, sha, patch.optString("message", ""));
+    }
+
+    static final class EmergencyPatch {
+        final String versionName, apkUrl, sha256, message;
+        final long versionCode;
+        EmergencyPatch(String name, long code, String url, String digest, String note) {
+            versionName=name; versionCode=code; apkUrl=url; sha256=digest; message=note;
+        }
+    }
+
+    public RollbackCatalog getRollbackCatalog() throws Exception {
         String manifestUrl=settings.updateManifestUrl().trim();
         if(manifestUrl.isEmpty())throw new IOException("Update manifest is not configured");
         validateUrl(manifestUrl,isDebuggable());
@@ -80,8 +165,7 @@ public final class AutoUpdateModule {
                 ||!AppIdentity.APP_ID.equals(manifest.optString("app_id"))
                 ||!context.getPackageName().equals(manifest.optString("package_name")))
             throw new IOException("Update manifest identity does not match this app");
-        String stableName=manifest.optString("version","");
-        long stableCode=manifest.optLong("version_code",0L);
+        long stableCode=manifest.optLong("stable_source_version_code",manifest.optLong("version_code",0L));
         JSONArray items=manifest.optJSONArray("rollback_versions");
         java.util.ArrayList<RollbackVersion> versions=new java.util.ArrayList<>();
         if(items!=null){
@@ -91,45 +175,53 @@ public final class AutoUpdateModule {
                 String name=item.optString("version","").trim();
                 long sourceCode=item.optLong("source_version_code",0L);
                 long installCode=item.optLong("version_code",0L);
-                String apk=item.optString("apk_url","").trim();
+                String url=item.optString("apk_url","").trim();
                 String digest=item.optString("sha256","").toLowerCase(Locale.ROOT);
-                if(name.isEmpty()||sourceCode<0||installCode<installed||!digest.matches("[0-9a-f]{64}"))continue;
-                try{validateUrl(apk,isDebuggable());}catch(RuntimeException e){continue;}
-                versions.add(new RollbackVersion(name,sourceCode,installCode,apk,digest));
+                if(name.isEmpty()||sourceCode<0||installCode<=installed||!digest.matches("[0-9a-f]{64}"))continue;
+                try{validateUrl(url,isDebuggable());}catch(RuntimeException invalid){continue;}
+                versions.add(new RollbackVersion(name,sourceCode,installCode,url,digest,sourceCode==stableCode));
             }
         }
         versions.sort((a,b)->Long.compare(b.sourceVersionCode,a.sourceVersionCode));
-        return new RollbackCatalog(stableName,stableCode,versions);
+        return new RollbackCatalog(manifest.optString("version",""),manifest.optLong("version_code",0L),versions);
     }
 
     public Result checkAndDownloadRollback(RollbackVersion version){
         synchronized(UPDATE_LOCK){
-            if(version==null)return new Result("blocked","롤백 버전을 확인할 수 없습니다.",0L);
+            if(version==null)return new Result("blocked","롤백할 버전을 확인할 수 없습니다.",0L);
             try{
-                if(version.installVersionCode<installedVersionCode())
-                    return new Result("blocked","이 복구 파일은 현재 설치 버전보다 낮아 적용할 수 없습니다.",version.installVersionCode,version.versionName);
+                if(version.installVersionCode<=installedVersionCode())
+                    return new Result("blocked","현재 버전보다 높은 롤백 설치 파일이 필요합니다.",version.installVersionCode,version.versionName);
                 validateUrl(version.apkUrl,isDebuggable());
-                return downloadAndPrepare(version.installVersionCode,version.versionName,version.apkUrl,version.sha256,"rollback");
+                return downloadAndPrepare(version.installVersionCode,version.versionName,version.apkUrl,
+                        version.sha256,"rollback",false);
             }catch(Exception e){return new Result("error",safeMessage(e),version.installVersionCode,version.versionName);}
         }
     }
 
-    private Result downloadAndPrepare(long version,String versionName,String apkUrl,String sha,String prefix) throws Exception {
+    private Result downloadAndPrepare(long version,String versionName,String apkUrl,String sha,String prefix,boolean mandatory) throws Exception {
+        return downloadAndPrepare(version,versionName,apkUrl,sha,prefix,mandatory,"");
+    }
+
+    private Result downloadAndPrepare(long version,String versionName,String apkUrl,String sha,String prefix,
+                                     boolean mandatory,String displayMessage) throws Exception {
         if(!sha.matches("[0-9a-f]{64}"))return new Result("blocked","업데이트 SHA-256 형식이 올바르지 않습니다.",version,versionName);
         validateUrl(apkUrl,isDebuggable());
         File directory=new File(context.getNoBackupFilesDir(),"autoupdate/"+AppIdentity.APP_ID);
-        if(!directory.exists()&&!directory.mkdirs())return new Result("error","업데이트 폴더를 만들지 못했습니다.",version,versionName);
+        if(!directory.exists()&&!directory.mkdirs())return new Result("error","업데이트 임시 폴더를 만들지 못했습니다.",version,versionName);
         File target=new File(directory,prefix+"-"+version+".apk");
         File temporary=new File(directory,prefix+"-"+version+".part");
         try{
-            if(temporary.exists()&&!temporary.delete())return new Result("error","이전 임시 파일을 정리하지 못했습니다.",version,versionName);
+            if(temporary.exists()&&!temporary.delete())return new Result("error","이전 다운로드 임시 파일을 정리하지 못했습니다.",version,versionName);
             download(apkUrl,temporary);
             if(temporary.length()<=0||temporary.length()>MAX_APK_BYTES)throw new IOException("Update package size is outside the allowed range");
             if(!sha256(temporary).equals(sha))throw new SecurityException("Update package SHA-256 does not match the manifest");
-            verifyApk(temporary,version,"rollback".equals(prefix));
+            verifyApk(temporary,version);
             replaceAtomically(temporary,target);
-            settings.setPendingUpdate(target.getAbsolutePath(),version);
-            return new Result("update-ready",("rollback".equals(prefix)?"안정 버전 파일을 확인했습니다.":"새 버전을 확인했습니다."),version,versionName);
+            settings.setPendingUpdate(target.getAbsolutePath(),version,versionName,mandatory,displayMessage);
+            String message="emergency".equals(prefix)?"긴급패치 파일을 확인했습니다.":"rollback".equals(prefix)
+                    ?"롤백 버전 파일을 확인했습니다.":"새 버전 파일을 확인했습니다.";
+            return new Result("update-ready",message,version,versionName,mandatory);
         }catch(Exception e){if(temporary.exists())temporary.delete();throw e;}
     }
 
@@ -167,34 +259,23 @@ public final class AutoUpdateModule {
                     activity.startActivity(permission);
                     settings.markPendingUpdateAwaitingPermission();
                 }
-                return new Result("needs-permission","업데이트 설치 권한이 필요합니다.",settings.pendingUpdateVersionCode());
+                return new Result("needs-permission","이 앱의 알 수 없는 앱 설치 권한을 허용한 뒤 다시 적용하세요.",settings.pendingUpdateVersionCode());
             }
             PackageInstaller installer=context.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(context.getPackageName());params.setSize(apk.length());
             if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
             int sessionId=installer.createSession(params);
-            try(PackageInstaller.Session session=installer.openSession(sessionId)){
-                try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
-                    byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
-                }
+            try(PackageInstaller.Session session=installer.openSession(sessionId);FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
+                byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                 Intent resultIntent=new Intent(context,UpdateStatusActivity.class).setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT).putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                 int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
                 PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
                 session.commit(callback.getIntentSender());
             }catch(Exception e){installer.abandonSession(sessionId);throw e;}
             settings.markPendingUpdateInstallAttempted();
-            return new Result("install-started","업데이트 설치를 시작했습니다.",settings.pendingUpdateVersionCode());
-        }catch(Exception e){android.util.Log.e("MAAutoUpdate","PackageInstaller self-update failed",e);return new Result("error",safeInstallMessage(e),settings.pendingUpdateVersionCode());}
-    }
-
-    private static String safeInstallMessage(Exception error){
-        String detail=error.getMessage()==null?"":error.getMessage().toLowerCase(Locale.ROOT);
-        if(error instanceof SecurityException && detail.contains("files still open"))
-            return "Android 업데이트 세션을 준비하지 못했습니다. 다시 시도해 주세요.";
-        if(error instanceof SecurityException)
-            return "Android가 자동 설치를 허용하지 않아 설치 확인이 필요합니다.";
-        return "Android 업데이트 설치를 시작하지 못했습니다. 다시 시도해 주세요.";
+            return new Result("install-started","Android 설치 화면에서 업데이트를 확인하세요.",settings.pendingUpdateVersionCode());
+        }catch(Exception e){return new Result("error",safeMessage(e),settings.pendingUpdateVersionCode());}
     }
 
     public static boolean isSecureUrl(String value,boolean debugBuild){
@@ -207,21 +288,16 @@ public final class AutoUpdateModule {
     }
 
     private void verifyApk(File file,long expectedVersion) throws Exception{
-        verifyApk(file,expectedVersion,false);
-    }
-
-    private void verifyApk(File file,long expectedVersion,boolean allowSameVersion) throws Exception{
         PackageManager pm=context.getPackageManager();
         int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
         PackageInfo candidate=pm.getPackageArchiveInfo(file.getAbsolutePath(),flags);
-        PackageInfo installedInfo=pm.getPackageInfo(context.getPackageName(),flags);
+        PackageInfo installed=pm.getPackageInfo(context.getPackageName(),flags);
         if(candidate==null||!context.getPackageName().equals(candidate.packageName))throw new SecurityException("APK package name does not match this app");
         long candidateVersion=Build.VERSION.SDK_INT>=28?candidate.getLongVersionCode():candidate.versionCode;
-        long installed=installedVersionCode();
-        if(candidateVersion!=expectedVersion||(allowSameVersion?candidateVersion<installed:candidateVersion<=installed))throw new SecurityException("APK version code is invalid");
+        if(candidateVersion!=expectedVersion||candidateVersion<=installedVersionCode())throw new SecurityException("APK version code is invalid");
         if(Build.VERSION.SDK_INT>=28){
-            if(candidate.signingInfo==null||installedInfo.signingInfo==null||!sameSigners(candidate.signingInfo.getApkContentsSigners(),installedInfo.signingInfo.getApkContentsSigners()))throw new SecurityException("APK signing certificate does not match the installed app");
-        }else if(candidate.signatures==null||installedInfo.signatures==null||!sameSigners(candidate.signatures,installedInfo.signatures))throw new SecurityException("APK signing certificate does not match the installed app");
+            if(candidate.signingInfo==null||installed.signingInfo==null||!sameSigners(candidate.signingInfo.getApkContentsSigners(),installed.signingInfo.getApkContentsSigners()))throw new SecurityException("APK signing certificate does not match the installed app");
+        }else if(candidate.signatures==null||installed.signatures==null||!sameSigners(candidate.signatures,installed.signatures))throw new SecurityException("APK signing certificate does not match the installed app");
     }
 
     private static boolean sameSigners(android.content.pm.Signature[] a,android.content.pm.Signature[] b){
@@ -305,13 +381,19 @@ public final class AutoUpdateModule {
         return "업데이트 manifest 주소나 형식을 확인하세요.";
     }
 
-    public static final class Result{public final String status,message,versionName;public final long versionCode;Result(String s,String m,long v){this(s,m,v,"");}Result(String s,String m,long v,String name){status=s;message=m;versionCode=v;versionName=name==null?"":name;}}
+    private static String safeEmergencyMessage(String message){
+        if(message==null)return "";
+        String safe=message.replaceAll("[\\p{Cntrl}]"," ").replaceAll("\\s+"," ").trim();
+        return safe.length()>200?safe.substring(0,200):safe;
+    }
+
+    public static final class Result{public final String status,message,versionName;public final long versionCode;public final boolean mandatory;Result(String s,String m,long v){this(s,m,v,"");}Result(String s,String m,long v,String name){this(s,m,v,name,false);}Result(String s,String m,long v,String name,boolean required){status=s;message=m;versionCode=v;versionName=name==null?"":name;mandatory=required;}}
     public static final class RollbackCatalog {
         public final String stableVersion; public final long stableVersionCode; public final java.util.List<RollbackVersion> versions;
         RollbackCatalog(String name,long code,java.util.List<RollbackVersion> items){stableVersion=name;stableVersionCode=code;versions=java.util.Collections.unmodifiableList(items);}
     }
     public static final class RollbackVersion {
-        public final String versionName,apkUrl,sha256; public final long sourceVersionCode,installVersionCode;
-        RollbackVersion(String name,long sourceCode,long installCode,String url,String digest){versionName=name;sourceVersionCode=sourceCode;installVersionCode=installCode;apkUrl=url;sha256=digest;}
+        public final String versionName,apkUrl,sha256; public final long sourceVersionCode,installVersionCode; public final boolean stable;
+        RollbackVersion(String name,long sourceCode,long installCode,String url,String digest,boolean isStable){versionName=name;sourceVersionCode=sourceCode;installVersionCode=installCode;apkUrl=url;sha256=digest;stable=isStable;}
     }
 }

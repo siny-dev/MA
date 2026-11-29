@@ -11,7 +11,7 @@ import java.util.function.LongSupplier;
 public final class DestinationConversation {
     private static final long CONFIRMATION_TTL_NANOS = 120_000_000_000L;
     public enum State { IDLE, SEARCHING, AWAITING_CONFIRMATION, AWAITING_SELECTION, HANDED_OFF }
-    public enum Reply { YES, NO, CORRECTION, UNCLEAR, ABORTED }
+    public enum Reply { YES, NO, CANCELLED, CORRECTION, UNCLEAR, ABORTED }
 
     private State state = State.IDLE;
     private PlaceCandidate candidate;
@@ -86,6 +86,10 @@ public final class DestinationConversation {
         String value = normalize(spoken);
         if (value.isEmpty()) return unclear();
         if (isExactPositive(value)) return Reply.YES;
+        if (isExplicitStop(value)) {
+            clearToIdle();
+            return Reply.CANCELLED;
+        }
         if (isExactNegative(value)) {
             clearToIdle();
             return Reply.NO;
@@ -100,9 +104,15 @@ public final class DestinationConversation {
 
     /** Applies a constrained intent classification; the assistant never receives the candidate coordinates. */
     public synchronized Reply applyAssistantConfirmation(String intent) {
+        return applyAssistantConfirmation(intent, "");
+    }
+
+    /** Prevents a model YES from overriding explicit denial or destination-correction language. */
+    public synchronized Reply applyAssistantConfirmation(String intent, String latestUserUtterance) {
         if (state != State.AWAITING_CONFIRMATION) return Reply.UNCLEAR;
         String value = intent == null ? "" : intent.trim().toLowerCase(Locale.ROOT);
         if (value.equals("yes")) {
+            if (blocksAssistantAcceptance(latestUserUtterance)) return Reply.UNCLEAR;
             unclearConfirmationCount = 0;
             return Reply.YES;
         }
@@ -110,11 +120,28 @@ public final class DestinationConversation {
             clearToIdle();
             return Reply.NO;
         }
+        if (value.equals("cancel")) {
+            clearToIdle();
+            return Reply.CANCELLED;
+        }
         if (value.equals("correction")) {
             clearToIdle();
             return Reply.CORRECTION;
         }
+        // replyToConfirmation already counted this same user turn before asking the model.
+        // Counting again here would abort after one unclear answer instead of two turns.
         return Reply.UNCLEAR;
+    }
+
+    public static boolean blocksAssistantAcceptance(String spoken) {
+        String value = normalize(spoken);
+        return value.contains("아니") || value.contains("아닙") || hasCorrection(value)
+                || value.contains("틀렸") || value.contains("잘못");
+    }
+
+    public static boolean isExplicitStop(String spoken) {
+        String value = normalize(spoken);
+        return value.matches("((목적지찾기|대화)?(그만|그만해|그만할래|그만할게|취소|취소해|취소할래|끝내|끝낼래|멈춰|멈춰줘))+");
     }
 
     public synchronized void markHandedOff() {
@@ -157,13 +184,13 @@ public final class DestinationConversation {
     }
 
     private static boolean isExactNegative(String value) {
-        return value.matches("(아니|아니요|아니오|아니에요|아닙니다|아니야|그게아니야|그게아니에요|그건아니야|그거아니야|틀려|틀렸어|틀렸어요|다시)+");
+        return value.matches("(아니|아니요|아니오|아니에요|아닙니다|아니야|아니라고|아니라구|아닌데|아닌것같아|아닌것같아요|아니라고했잖아|아니라니까|아니라니까요|아니라고요|그게아니야|그게아니에요|그게아니고|그건아니야|그거아니야|틀려|틀렸어|틀렸어요|다시)+");
     }
 
     private static boolean hasCorrection(String value) {
-        return value.contains("말고") || value.contains("다른") || value.contains("아니")
-                || value.contains("틀렸") || value.contains("틀린") || value.contains("잘못")
-                || value.contains("아니야") || value.contains("아닙");
+        return value.contains("말고") || value.contains("다른") || value.contains("대신")
+                || value.contains("바꿔") || value.contains("변경") || value.contains("취소하고")
+                || value.contains("틀렸") || value.contains("틀린") || value.contains("잘못");
     }
 
     private static int selectionIndex(String spoken) {

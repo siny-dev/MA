@@ -2,6 +2,7 @@
 build/
 app/build/
 local.properties
+.autosync.local.properties
 .idea/
 *.iml
 *.apk
@@ -9,3 +10,6 @@ local.properties
 *.p12
 signing.json
 .DS_Store
+.pytest_cache/
+__pycache__/
+**/__pycache__/
