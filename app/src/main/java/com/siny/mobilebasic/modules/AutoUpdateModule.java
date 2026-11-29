@@ -97,6 +97,7 @@ public final class AutoUpdateModule {
             if(version<=installed)return new Result("up-to-date","최신 버전입니다.",version,versionName);
             return downloadAndPrepare(version,versionName,apkUrl,sha,"update",false);
         }catch(Exception e){
+            if (isDebuggable()) android.util.Log.e("AutoUpdateDiag", "Stable feed check failed: " + e.getClass().getSimpleName() + " · " + safeMessage(e), e);
             return new Result("error",safeMessage(e),0L);
         }
     }
@@ -280,6 +281,10 @@ public final class AutoUpdateModule {
 
     public static boolean isSecureUrl(String value,boolean debugBuild){
         try{validateUrl(value,debugBuild);return true;}catch(RuntimeException e){return false;}
+    }
+
+    public static boolean pendingUpdateAlreadyInstalled(long installedVersion,long pendingVersion){
+        return pendingVersion>0&&installedVersion>=pendingVersion;
     }
 
     private long installedVersionCode() throws PackageManager.NameNotFoundException{

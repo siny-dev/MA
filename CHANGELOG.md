@@ -1,5 +1,11 @@
 # MA change history
 
+## 1.0.043 development (2026-11-30)
+
+- Clear a staged update after Android has installed that version, even when the PackageInstaller callback could not bring MA back to the foreground.
+- Prevent startup and manual update checks from reapplying an already-installed package.
+- Add debug-only AutoUpdate failure diagnostics and regression coverage for stale pending-update state.
+
 ## 1.0.042 development (2026-11-30)
 
 - Added an independent app-repository emergency update feed, checked before the ordinary AutoUpdate manifest so a broken stable feed does not block a published mandatory recovery package.

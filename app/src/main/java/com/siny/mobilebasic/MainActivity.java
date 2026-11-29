@@ -386,10 +386,25 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void clearCompletedPendingUpdateIfInstalled() {
+        String pendingPath = settings.pendingUpdatePath();
+        if (pendingPath.isEmpty()) return;
+        try {
+            android.content.pm.PackageInfo installed = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long installedCode = Build.VERSION.SDK_INT >= 28 ? installed.getLongVersionCode() : installed.versionCode;
+            if (AutoUpdateModule.pendingUpdateAlreadyInstalled(installedCode, settings.pendingUpdateVersionCode())) {
+                autoupdate.clearPendingUpdateAfterSuccess();
+            }
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            // The package manager may be reconciling immediately after an in-place update.
+        }
+    }
+
     private void runUpdateCheck() { runUpdateCheck(false); }
 
     private void runUpdateCheck(boolean userRequested) {
         if (!moduleFailure.isEmpty()) return;
+        clearCompletedPendingUpdateIfInstalled();
         if (!settings.pendingUpdatePath().isEmpty()) {
             syncMandatoryUpdateGate();
             if (userRequested && settings.pendingUpdateInstallAttempted()) {

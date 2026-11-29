@@ -11,6 +11,13 @@ import com.siny.mobilebasic.modules.GitHubContentsRepository;
 import org.junit.Test;
 
 public final class ModuleContractTest {
+    @Test public void stalePendingUpdateIsClearedAfterItsVersionIsInstalled() {
+        assertTrue(AutoUpdateModule.pendingUpdateAlreadyInstalled(1029L, 1029L));
+        assertTrue(AutoUpdateModule.pendingUpdateAlreadyInstalled(1030L, 1029L));
+        assertFalse(AutoUpdateModule.pendingUpdateAlreadyInstalled(1028L, 1029L));
+        assertFalse(AutoUpdateModule.pendingUpdateAlreadyInstalled(1029L, 0L));
+    }
+
     @Test public void autoUpdateAcceptsHttpsAndDebugLoopbackOnly() {
         assertTrue(AutoUpdateModule.isSecureUrl("https://updates.example.test/manifest.json", false));
         assertTrue(AutoUpdateModule.isSecureUrl("http://127.0.0.1:18765/manifest.json", true));
