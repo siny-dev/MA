@@ -1,3 +1,9 @@
+## 1.0.057 development (2026-12-01)
+
+- Persist the verified pending-update path and recovery metadata synchronously before handing the install to Android, so a process restart cannot lose the update that was just downloaded.
+- Keep the 1.0.056 exact-version confirmation flow and automatic AutoSync behavior.
+- Set the release build baseline to 1.0.057/versionCode 1055.
+
 ## 1.0.056 development (2026-12-01)
 
 - Make “최신 버전 확인” show the exact MA version and ask 확인/취소 before downloading a regular update; 확인 immediately starts download and installation.
