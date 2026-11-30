@@ -1,3 +1,10 @@
+## 1.0.056 development (2026-12-01)
+
+- Make “최신 버전 확인” show the exact MA version and ask 확인/취소 before downloading a regular update; 확인 immediately starts download and installation.
+- Keep mandatory emergency updates automatic, and replace the confusing “Android 설치 화면에서 업데이트를 확인하세요” app status with a clear installation-started status.
+- Remove the manual “지금 동기화” action from settings; AutoSync continues on its automatic schedule and after settings are saved.
+- Advance the release build baseline to 1.0.056/versionCode 1054, above every active rollback install code.
+
 ## 1.0.055 development (2026-12-01)
 
 - Add app-settings text backup and import for Gemini API key, NAVER Client ID/Secret, AutoSync repository/branch/write token, and AutoUpdate manifest URL.

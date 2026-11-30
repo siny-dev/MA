@@ -61,6 +61,56 @@ public final class AutoUpdateModule {
         synchronized(UPDATE_LOCK){return checkAndDownloadLocked();}
     }
 
+    public Result checkAvailableVersion(){
+        synchronized(UPDATE_LOCK){return checkAvailableVersionLocked();}
+    }
+
+    private Result checkAvailableVersionLocked(){
+        String manifestUrl=settings.updateManifestUrl().trim();
+        try{
+            Result recovery=checkEmergencyFeed(emergencyUpdateManifestUrl);
+            if(recovery!=null)return recovery;
+            if(manifestUrl.isEmpty())return new Result("not-configured","앱별 업데이트 manifest 주소가 설정되지 않았습니다.",0L);
+            validateUrl(manifestUrl,isDebuggable());
+            JSONObject manifest=new JSONObject(readUrl(manifestUrl,MAX_MANIFEST_BYTES));
+            if(manifest.optLong("schema",-1L)!=1||!"android".equals(manifest.optString("platform"))
+                    ||!AppIdentity.APP_ID.equals(manifest.optString("app_id"))
+                    ||!context.getPackageName().equals(manifest.optString("package_name")))
+                return new Result("blocked","업데이트 앱 식별자가 일치하지 않습니다.",0L);
+            long installed=installedVersionCode();
+            JSONObject emergency=manifest.optJSONObject("emergency_patch");
+            if(emergency!=null&&emergency.optBoolean("enabled",false)){
+                String emergencyName=emergency.optString("version","").trim();
+                long emergencyCode=emergency.optLong("version_code",0L);
+                String emergencyUrl=emergency.optString("apk_url","").trim();
+                String emergencySha=emergency.optString("sha256","").toLowerCase(Locale.ROOT);
+                if(!emergency.optBoolean("mandatory",false)||emergencyName.isEmpty()||emergencyCode<=0
+                        ||!emergencySha.matches("[0-9a-f]{64}"))
+                    return new Result("blocked","긴급패치 정보가 올바르지 않아 앱 보호를 위해 중단했습니다.",0L);
+                validateUrl(emergencyUrl,isDebuggable());
+                if(emergencyCode>installed)
+                    return downloadAndPrepare(emergencyCode,emergencyName,emergencyUrl,emergencySha,"emergency",true,
+                            safeEmergencyMessage(emergency.optString("message","")));
+            }
+            long version=manifest.getLong("version_code");
+            String versionName=manifest.getString("version").trim();
+            if(version<=0||versionName.isEmpty())return new Result("blocked","업데이트 버전 정보가 올바르지 않습니다.",0L);
+            if(version<=installed){
+                String installedName=installedVersionName();
+                String comparison=compareInstalledVersionToFeed(installed,installedName,version,versionName);
+                if("up-to-date".equals(comparison))return new Result(comparison,"최신 버전입니다.",version,versionName);
+                if("feed-behind".equals(comparison))return new Result(comparison,
+                        "업데이트 저장소 버전이 현재 설치 버전보다 낮습니다. 최신이라고 판정하지 않았습니다.",version,versionName);
+                return new Result(comparison,
+                        "설치 버전과 저장소의 versionCode는 같지만 버전명이 다릅니다. 업데이트 정보를 확인하세요.",version,versionName);
+            }
+            return new Result("update-available","새 버전을 사용할 수 있습니다.",version,versionName);
+        }catch(Exception e){
+            if(isDebuggable())android.util.Log.e("AutoUpdateDiag","Stable feed version check failed: "+e.getClass().getSimpleName()+" · "+safeMessage(e),e);
+            return new Result("error",safeMessage(e),0L);
+        }
+    }
+
     private Result checkAndDownloadLocked(){
         String manifestUrl=settings.updateManifestUrl().trim();
         try{
