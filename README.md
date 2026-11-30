@@ -15,7 +15,8 @@ py -3 "C:\AI-Work\제작중인 프로그램\DesktopBasicTool\new_basic_program.p
 
 - 생성한 앱은 고유 app ID, Android 패키지 ID, AutoUpdate 저장소의 앱별 피드 주소를 사용합니다. 첫 피드는 설치 버전 1.0.0을 가리킵니다.
 - `Release-Mobile.cmd candidate 1.0.1 2`는 이 PC에서 서명 키를 처음 한 번 만들고 Windows DPAPI로 비밀번호를 보호한 뒤, 검증된 APK 후보를 올립니다. APK 서명 키는 앱 저장소 밖의 `%LOCALAPPDATA%\Siny\AndroidSigning\<app_id>`에 보관하며 저장소에 넣지 않습니다. 후보 메타데이터에는 재빌드할 수 있도록 정확한 소스 커밋과 소스 버전을 기록합니다.
-- 후보를 확인한 뒤 `Release-Mobile.cmd promote candidate-1.0.1-2`를 실행하면 APK의 SHA-256·서명·앱 ID를 검증하고 앱별 안정 피드를 갱신합니다. 앱은 실행할 때와 포그라운드에서 10분마다 버전을 확인하고 다운로드가 끝나면 Android PackageInstaller에 자동 전달합니다. Android가 설치 허용이나 확인을 요구하면 운영체제 화면에서 승인해야 합니다.
+- 후보를 확인한 뒤 `Release-Mobile.cmd promote candidate-1.0.1-2`를 실행하면 MA가 실행 시와 포그라운드 10분 주기로 GitHub에서 업데이트 파일을 직접 받아 SHA-256·패키지·서명을 검증하고 Android에 자기 앱 업데이트를 요청합니다. 개발 PC와 휴대폰을 연결하거나 APK를 직접 옮길 필요가 없습니다. 최초 1회는 Android의 '알 수 없는 앱 설치 허용'을 켜야 합니다. 이후에는 Android가 허용하는 자동 설치 조건을 요청하고, 기기 정책상 필요한 경우에만 시스템 확인 화면이 표시됩니다.
+- Updates are verified before staging in an app-private folder. If the direct Android PackageInstaller session fails, MA passes only that verified staged package to Android through a temporary read-only URI grant; the provider is not exported and rejects files outside the staging folder.
 - 앱의 `이전 안정 버전으로 복구` 메뉴에 버전을 등록하려면 `Release-Mobile.cmd rollback <이전-commit-or-tag>`를 실행합니다. 이 명령은 이전 소스를 Android가 허용하는 더 높은 versionCode로 다시 빌드하고, 패키지·서명·SHA-256을 검증해 앱의 복구 목록에 추가합니다. 활성 버전은 바꾸지 않습니다.
 - 다음 안정 버전을 승격하면 등록된 복구 소스들을 새 안정 versionCode보다 높은 설치 코드로 다시 빌드해 목록을 갱신합니다. Android는 낮은 versionCode 설치를 거부하므로, 복구 APK도 현재 설치된 버전보다 높은 코드로 유지합니다. 새 후보 versionCode는 피드에 예약된 모든 설치 코드보다 높아야 합니다.
 - 실제로 검증된 소스 버전은 `Release-Mobile.cmd mark-stable <source-versionCode>`로 표시합니다. 앱의 복구 목록에서 별표로 구분합니다. 기준 버전은 업데이트 승격 전에 기록하고, 이후에도 이전에 표시한 기준을 유지합니다.

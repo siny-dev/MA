@@ -149,7 +149,13 @@ public final class SecureSettings {
     public String pendingUpdateMessage() { return prefs.getString("pending_update_message", ""); }
     public boolean pendingUpdateMandatory() { return prefs.getBoolean("pending_update_mandatory", false); }
     public boolean pendingUpdateInstallAttempted() { return prefs.getBoolean("pending_update_install_attempted", false); }
+    public boolean pendingUpdateFallbackAttempted() { return prefs.getBoolean("pending_update_fallback_attempted", false); }
+    public void markPendingUpdateFallbackAttempted() { prefs.edit().putBoolean("pending_update_fallback_attempted", true).apply(); }
     public boolean pendingUpdateAwaitingPermission() { return prefs.getBoolean("pending_update_awaiting_permission", false); }
+    public int pendingUpdateInstallAttemptCount() { return prefs.getInt("pending_update_install_attempt_count", 0); }
+    public long pendingUpdateInstallAttemptedAt() { return prefs.getLong("pending_update_install_attempted_at", 0L); }
+    public int pendingUpdateInstallSessionId() { return prefs.getInt("pending_update_install_session_id", -1); }
+    public boolean pendingUpdateInstallBlocked() { return prefs.getBoolean("pending_update_install_blocked", false); }
     public void setPendingUpdate(String path, long versionCode) { setPendingUpdate(path, versionCode, "", false); }
     public void setPendingUpdate(String path, long versionCode, String versionName, boolean mandatory) {
         setPendingUpdate(path, versionCode, versionName, mandatory, "");
@@ -160,10 +166,48 @@ public final class SecureSettings {
                 .putString("pending_update_message", message == null ? "" : message)
                 .putBoolean("pending_update_mandatory", mandatory)
                 .putBoolean("pending_update_install_attempted", false)
-                .putBoolean("pending_update_awaiting_permission", false).apply();
+                .putBoolean("pending_update_fallback_attempted", false)
+                .putBoolean("pending_update_awaiting_permission", false)
+                .putInt("pending_update_install_attempt_count", 0)
+                .putLong("pending_update_install_attempted_at", 0L)
+                .putInt("pending_update_install_session_id", -1)
+                .putBoolean("pending_update_install_blocked", false).apply();
     }
-    public void markPendingUpdateInstallAttempted() { prefs.edit().putBoolean("pending_update_install_attempted", true).apply(); }
-    public void resetPendingUpdateInstallAttempted() { prefs.edit().putBoolean("pending_update_install_attempted", false).apply(); }
+    public void markPendingUpdateInstallAttempted() { markPendingUpdateInstallAttempted(-1); }
+    public void markPendingUpdateInstallAttempted(int sessionId) {
+        SharedPreferences.Editor edit = prefs.edit().putBoolean("pending_update_install_attempted", true)
+                .putLong("pending_update_install_attempted_at", System.currentTimeMillis())
+                .putInt("pending_update_install_session_id", sessionId);
+        if (!pendingUpdateInstallAttempted()) edit.putInt("pending_update_install_attempt_count",
+                pendingUpdateInstallAttemptCount() + 1);
+        edit.commit();
+    }
+    public void markPendingUpdateInstallFailure(boolean terminal) {
+        prefs.edit().putBoolean("pending_update_install_attempted", true)
+                .putLong("pending_update_install_attempted_at", System.currentTimeMillis())
+                .putInt("pending_update_install_session_id", -1)
+                .putBoolean("pending_update_install_blocked", terminal || pendingUpdateInstallBlocked()).apply();
+    }
+    public void resetPendingUpdateInstallAttempted() {
+        prefs.edit().putBoolean("pending_update_install_attempted", false)
+                .putBoolean("pending_update_fallback_attempted", false)
+                .putLong("pending_update_install_attempted_at", 0L)
+                .putInt("pending_update_install_session_id", -1).apply();
+    }
+    public void preparePendingUpdateInstallRetry() {
+        prefs.edit().putBoolean("pending_update_install_attempted", false)
+                .putBoolean("pending_update_fallback_attempted", false)
+                .putLong("pending_update_install_attempted_at", 0L)
+                .putInt("pending_update_install_session_id", -1).apply();
+    }
+    public void resetPendingUpdateInstallRetryBudget() {
+        prefs.edit().putBoolean("pending_update_install_attempted", false)
+                .putBoolean("pending_update_fallback_attempted", false)
+                .putLong("pending_update_install_attempted_at", 0L)
+                .putInt("pending_update_install_session_id", -1)
+                .putInt("pending_update_install_attempt_count", 0)
+                .putBoolean("pending_update_install_blocked", false).apply();
+    }
     public void markPendingUpdateAwaitingPermission() {
         prefs.edit().putBoolean("pending_update_awaiting_permission", true).apply();
     }
@@ -173,7 +217,10 @@ public final class SecureSettings {
     public void clearPendingUpdate() {
         prefs.edit().remove("pending_update_path").remove("pending_update_version_code")
                 .remove("pending_update_version_name").remove("pending_update_message").remove("pending_update_mandatory")
-                .remove("pending_update_install_attempted").remove("pending_update_awaiting_permission").apply();
+                .remove("pending_update_install_attempted").remove("pending_update_fallback_attempted")
+                .remove("pending_update_awaiting_permission").remove("pending_update_install_attempt_count")
+                .remove("pending_update_install_attempted_at").remove("pending_update_install_session_id")
+                .remove("pending_update_install_blocked").apply();
     }
 
     private SecretKey key() throws Exception {

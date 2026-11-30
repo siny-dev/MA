@@ -20,18 +20,18 @@ public final class MobileJobs {
         } catch (RuntimeException e) {
             remoteSyncConfigured = false;
         }
-        if(remoteSyncConfigured) scheduleOne(scheduler,context,SyncJobService.class,SYNC_JOB_ID,AutoSyncModule.BACKGROUND_INTERVAL_MS);
+        if(remoteSyncConfigured) scheduleOne(scheduler,context,SyncJobService.class,SYNC_JOB_ID,AutoSyncModule.BACKGROUND_INTERVAL_MS,true);
         else scheduler.cancel(SYNC_JOB_ID);
-        scheduleOne(scheduler,context,UpdateJobService.class,UPDATE_JOB_ID,AutoUpdateModule.BACKGROUND_INTERVAL_MS);
+        // A staged APK is local, so retrying its Android installer handoff must not wait for network.
+        scheduleOne(scheduler,context,UpdateJobService.class,UPDATE_JOB_ID,AutoUpdateModule.BACKGROUND_INTERVAL_MS,false);
     }
 
-    private static void scheduleOne(JobScheduler scheduler,Context context,Class<?> service,int id,long interval){
-        JobInfo job=new JobInfo.Builder(id,new ComponentName(context,service))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+    private static void scheduleOne(JobScheduler scheduler,Context context,Class<?> service,int id,long interval,boolean requiresNetwork){
+        JobInfo.Builder builder=new JobInfo.Builder(id,new ComponentName(context,service))
                 .setPersisted(true)
                 .setPeriodic(interval,5L*60L*1000L)
-                .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .build();
-        scheduler.schedule(job);
+                .setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+        if(requiresNetwork) builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+        scheduler.schedule(builder.build());
     }
 }

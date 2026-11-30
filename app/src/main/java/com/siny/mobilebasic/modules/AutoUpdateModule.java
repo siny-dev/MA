@@ -255,29 +255,38 @@ public final class AutoUpdateModule {
             File allowedRoot=new File(context.getNoBackupFilesDir(),"autoupdate/"+AppIdentity.APP_ID).getCanonicalFile();
             if(!allowedRoot.equals(apk.getParentFile())||!apk.isFile()||apk.length()<=0||apk.length()>MAX_APK_BYTES)throw new IOException("Verified update package is unavailable");
             if(Build.VERSION.SDK_INT>=26&&!context.getPackageManager().canRequestPackageInstalls()){
+                settings.markPendingUpdateAwaitingPermission();
                 if(activity!=null){
                     Intent permission=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.getPackageName()));
                     activity.startActivity(permission);
-                    settings.markPendingUpdateAwaitingPermission();
                 }
-                return new Result("needs-permission","이 앱의 알 수 없는 앱 설치 권한을 허용한 뒤 다시 적용하세요.",settings.pendingUpdateVersionCode());
+                return new Result("needs-permission","이 앱의 업데이트 설치 허용이 필요합니다.",settings.pendingUpdateVersionCode());
             }
             PackageInstaller installer=context.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(context.getPackageName());params.setSize(apk.length());
             if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
-            int sessionId=installer.createSession(params);
-            try(PackageInstaller.Session session=installer.openSession(sessionId)){
-                try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
-                    byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
+            int sessionId=-1;
+            try{
+                sessionId=installer.createSession(params);
+                // Persist the session before writing/committing so a process death cannot create duplicate installs.
+                settings.markPendingUpdateInstallAttempted(sessionId);
+                try(PackageInstaller.Session session=installer.openSession(sessionId)){
+                    try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
+                        byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
+                    }
+                    Intent resultIntent=new Intent(context,UpdateStatusActivity.class).setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT).putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
+                    int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
+                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
+                    // PackageInstaller refuses commit while any write stream remains open.
+                    session.commit(callback.getIntentSender());
                 }
-                Intent resultIntent=new Intent(context,UpdateStatusActivity.class).setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT).putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
-                int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
-                // PackageInstaller refuses commit while any write stream remains open.
-                session.commit(callback.getIntentSender());
-            }catch(Exception e){installer.abandonSession(sessionId);throw e;}
-            settings.markPendingUpdateInstallAttempted();
+            }catch(Exception installFailure){
+                if(sessionId>=0){
+                    try{installer.abandonSession(sessionId);}catch(Exception abandonFailure){installFailure.addSuppressed(abandonFailure);}
+                }
+                return openSystemInstallerFallback(activity, apk, installFailure);
+            }
             return new Result("install-started","Android 설치 화면에서 업데이트를 확인하세요.",settings.pendingUpdateVersionCode());
         }catch(Exception e){
             android.util.Log.e("AutoUpdateInstall", "PackageInstaller rejected staged update", e);
@@ -286,6 +295,92 @@ public final class AutoUpdateModule {
                     : "Android 설치 단계에서 업데이트를 적용하지 못했습니다. 최신 버전을 다시 확인하세요.";
             return new Result("error",message,settings.pendingUpdateVersionCode());
         }
+    }
+
+
+    static Intent createFallbackInstallIntent(Context context, Activity activity, File stagedApk) throws IOException {
+        Uri uri = StagedUpdateProvider.uriForStagedApk(context, stagedApk);
+        Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(android.content.ClipData.newUri(context.getContentResolver(), "Verified app update", uri));
+        if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
+    }
+
+    private Result openSystemInstallerFallback(Activity activity, File apk, Exception sessionFailure) {
+        try {
+            Intent fallback = createFallbackInstallIntent(context, activity, apk);
+            if (!settings.pendingUpdateInstallAttempted()) settings.markPendingUpdateInstallAttempted();
+            settings.markPendingUpdateFallbackAttempted();
+            if (activity != null) activity.startActivity(fallback);
+            else context.startActivity(fallback);
+            android.util.Log.w("AutoUpdateInstall", "Opened Android installer fallback for the verified staged update",
+                    sessionFailure);
+            return new Result("install-started",
+                    "기본 설치 경로를 다시 열었습니다. Android 설치 화면에서 업데이트를 확인하세요.",
+                    settings.pendingUpdateVersionCode());
+        } catch (Exception fallbackFailure) {
+            sessionFailure.addSuppressed(fallbackFailure);
+            android.util.Log.e("AutoUpdateInstall", "Both Android update-install paths failed", sessionFailure);
+            return new Result("error", "Android 설치 화면을 열지 못했습니다. 확인된 업데이트 파일은 보관했습니다.",
+                    settings.pendingUpdateVersionCode());
+        }
+    }
+
+    static final int MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS = 3;
+    static final long PENDING_INSTALL_RETRY_DELAY_MS = 30L * 60L * 1000L;
+
+    static boolean shouldRetryPendingInstall(boolean attempted, long attemptedAt, int attemptCount,
+                                             boolean blocked, boolean awaitingPermission,
+                                             boolean activeSession, long now) {
+        if (blocked || awaitingPermission || activeSession) return false;
+        if (!attempted) return attemptCount < MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS;
+        if (attemptCount >= MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS) return false;
+        // Old installs only persisted the attempted flag; give them one safe recovery retry.
+        if (attemptedAt <= 0L) return true;
+        return now < attemptedAt || now - attemptedAt >= PENDING_INSTALL_RETRY_DELAY_MS;
+    }
+
+    public static boolean shouldRetryPendingInstall(Context context, SecureSettings settings, long now) {
+        boolean active = hasActivePendingInstallSession(context, settings.pendingUpdateInstallSessionId());
+        return shouldRetryPendingInstall(settings.pendingUpdateInstallAttempted(),
+                settings.pendingUpdateInstallAttemptedAt(), settings.pendingUpdateInstallAttemptCount(),
+                settings.pendingUpdateInstallBlocked(), settings.pendingUpdateAwaitingPermission(), active, now);
+    }
+
+    public static boolean preparePendingInstallRetry(Context context, SecureSettings settings, long now) {
+        if (!shouldRetryPendingInstall(context, settings, now)) return false;
+        abandonInactivePendingInstallSession(context, settings.pendingUpdateInstallSessionId());
+        settings.preparePendingUpdateInstallRetry();
+        return true;
+    }
+
+    static void abandonInactivePendingInstallSession(Context context, int sessionId) {
+        if (sessionId < 0) return;
+        PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+        try {
+            for (PackageInstaller.SessionInfo session : installer.getMySessions()) {
+                if (session.getSessionId() != sessionId) continue;
+                if (session.isActive()) return;
+                installer.abandonSession(sessionId);
+                return;
+            }
+        } catch (RuntimeException failure) {
+            android.util.Log.w("AutoUpdateInstall", "Could not clean up a stale installer session", failure);
+        }
+    }
+
+    static boolean hasActivePendingInstallSession(Context context, int sessionId) {
+        if (sessionId < 0) return false;
+        try {
+            for (PackageInstaller.SessionInfo session : context.getPackageManager().getPackageInstaller().getMySessions()) {
+                if (session.getSessionId() == sessionId && session.isActive()) return true;
+            }
+        } catch (RuntimeException failure) {
+            android.util.Log.w("AutoUpdateInstall", "Could not inspect pending installer session", failure);
+        }
+        return false;
     }
 
     public static boolean isSecureUrl(String value,boolean debugBuild){

@@ -21,6 +21,8 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.siny.mobilebasic.MainActivity;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -182,6 +184,127 @@ public final class AutoUpdateBaseFeedTest {
                     settings.pendingUpdateAwaitingPermission());
             android.util.Log.i("BaseAutoUpdateTest", "Automatic launch update reached Android permission gate");
         }
+    }
+
+
+    @Test public void remoteUpdatePollingWaitsForNetworkButPendingPackagesDoNot() {
+        assertFalse("A pending local install must bypass remote polling.",
+                UpdateJobService.shouldCheckRemoteUpdate(true, false));
+        assertFalse("An offline app must not repeatedly contact the update feed.",
+                UpdateJobService.shouldCheckRemoteUpdate(false, false));
+        assertTrue("Remote update checks should resume when internet returns.",
+                UpdateJobService.shouldCheckRemoteUpdate(false, true));
+    }
+
+    @Test public void pendingInstallerRetryIsBoundedAndDoesNotDuplicateActiveSessions() {
+        long now = 100L * 60L * 60L * 1000L;
+        long delay = AutoUpdateModule.PENDING_INSTALL_RETRY_DELAY_MS;
+        int limit = AutoUpdateModule.MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS;
+        assertTrue("A fresh verified package must be installable.",
+                AutoUpdateModule.shouldRetryPendingInstall(false, 0L, 0, false, false, false, now));
+        assertFalse("An active Android installer session must not be duplicated.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay * 2, 1, false, false, true, now));
+        assertFalse("Automatic retries must not open the installer before the backoff expires.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay + 1, 1, false, false, false, now));
+        assertTrue("An expired attempt must be retried automatically.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay, 1, false, false, false, now));
+        assertTrue("A device clock moving backward must not strand a verified package.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now + delay, 1, false, false, false, now));
+        assertFalse("A legacy attempted flag cannot bypass the bounded retry limit.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, 0L, limit, false, false, false, now));
+        assertFalse("Android install permission must be handled before retrying.",
+                AutoUpdateModule.shouldRetryPendingInstall(false, 0L, 0, false, true, false, now));
+        assertFalse("A terminal installer failure must wait for a deliberate user retry.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, 0L, 1, true, false, false, now));
+    }
+
+    @Test public void pendingRetryAbandonsOrphanedInactiveInstallerSession() throws Exception {
+        android.content.pm.PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+        android.content.pm.PackageInstaller.SessionParams params = new android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(context.getPackageName());
+        int sessionId = installer.createSession(params);
+        SecureSettings settings = new SecureSettings(context, AppIdentity.APP_ID);
+        try {
+            settings.setPendingUpdate("unused-staged-package.apk", 777L, "9.9.9", false);
+            settings.markPendingUpdateInstallAttempted(sessionId);
+            long retryAt = settings.pendingUpdateInstallAttemptedAt()
+                    + AutoUpdateModule.PENDING_INSTALL_RETRY_DELAY_MS;
+            assertTrue("A due retry should clear the orphaned session before starting again.",
+                    AutoUpdateModule.preparePendingInstallRetry(context, settings, retryAt));
+            assertEquals("Retry preparation should release the old installer session.", -1,
+                    settings.pendingUpdateInstallSessionId());
+            for (android.content.pm.PackageInstaller.SessionInfo session : installer.getMySessions()) {
+                assertTrue("An inactive orphaned session must be abandoned before retrying.",
+                        session.getSessionId() != sessionId);
+            }
+        } finally {
+            try { installer.abandonSession(sessionId); } catch (RuntimeException ignored) { }
+            settings.clearPendingUpdate();
+        }
+    }
+
+    @Test public void stagedUpdateFallbackUriOnlyExposesTheAppPrivatePackage() throws Exception {
+        java.io.File root = new java.io.File(context.getNoBackupFilesDir(),
+                "autoupdate/" + AppIdentity.APP_ID);
+        assertTrue("Could not create the app-private update staging directory.", root.mkdirs() || root.isDirectory());
+        java.io.File staged = new java.io.File(root, "update-987654321.apk");
+        byte[] marker = new byte[]{0x4d, 0x41, 0x2d, 0x55, 0x50, 0x44, 0x41, 0x54, 0x45};
+        try {
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(staged)) {
+                output.write(marker);
+            }
+            android.content.Intent fallback = AutoUpdateModule.createFallbackInstallIntent(context, null, staged);
+            assertEquals(android.content.Intent.ACTION_INSTALL_PACKAGE, fallback.getAction());
+            assertEquals("application/vnd.android.package-archive", fallback.getType());
+            assertTrue((fallback.getFlags() & android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+            assertTrue((fallback.getFlags() & android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+            assertNotNull("Android installer handoff must carry the staged file URI.", fallback.getData());
+            assertEquals(context.getPackageName() + StagedUpdateProvider.AUTHORITY_SUFFIX,
+                    fallback.getData().getAuthority());
+            assertNotNull("The URI must also be attached as ClipData for Android installer compatibility.",
+                    fallback.getClipData());
+            assertEquals(fallback.getData(), fallback.getClipData().getItemAt(0).getUri());
+            android.content.pm.ResolveInfo installer = context.getPackageManager().resolveActivity(
+                    fallback, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            assertNotNull("Android must provide a package installer for the verified staged update handoff.", installer);
+
+            android.content.pm.ProviderInfo provider = context.getPackageManager().resolveContentProvider(
+                    context.getPackageName() + StagedUpdateProvider.AUTHORITY_SUFFIX,
+                    android.content.pm.PackageManager.GET_META_DATA);
+            assertNotNull("The staged update provider is not registered.", provider);
+            assertTrue("The provider must not be globally exported.", !provider.exported);
+            assertTrue("The Android installer should receive only a temporary URI grant.", provider.grantUriPermissions);
+
+            try (java.io.InputStream input = context.getContentResolver().openInputStream(fallback.getData())) {
+                assertNotNull("The staged APK URI could not be opened.", input);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[32];
+                int count;
+                while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                assertTrue("The installer URI did not return the staged update bytes.",
+                        java.util.Arrays.equals(marker, bytes.toByteArray()));
+            }
+            java.io.File outside = new java.io.File(context.getCacheDir(), "not-a-staged-update.apk");
+            try (java.io.FileOutputStream output = new java.io.FileOutputStream(outside)) { output.write(marker); }
+            boolean rejected = false;
+            try {
+                AutoUpdateModule.createFallbackInstallIntent(context, null, outside);
+            } catch (java.io.IOException expected) {
+                rejected = true;
+            } finally {
+                outside.delete();
+            }
+            assertTrue("The fallback must reject arbitrary files outside the update staging directory.", rejected);
+        } finally {
+            staged.delete();
+        }
+    }
+
+    @Test public void appDeclaresAndroidSilentSelfUpdateCapability() {
+        assertEquals("MA must request Android's self-update permission.",
+                android.content.pm.PackageManager.PERMISSION_GRANTED,
+                context.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"));
     }
 
     private static boolean containsText(View view, String expected) {

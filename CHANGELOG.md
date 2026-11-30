@@ -1,4 +1,29 @@
+## 1.0.049 development (2026-11-30)
+
+- Persist PackageInstaller attempt, session, and terminal-failure state so a killed or rejected update cannot remain stuck forever.
+- Retry a stranded verified update after a 30-minute backoff, with three bounded automatic attempts; avoid duplicate active installer sessions and let an explicit user retry reset the budget.
+- Keep verified staged packages intact across retryable errors and make Android permission/cancellation states visible rather than reopening dialogs repeatedly.
+- Avoid a permanent retry stall if the device clock moves backward between installer attempts.
+- Add emulator regression coverage for retry timing, active sessions, permission waits, terminal failures, and the retry cap.
+- Retry a previously verified local package even without internet; defer only new feed checks until connectivity returns.
+- Release inactive PackageInstaller sessions left behind by a process death before starting the bounded retry, preventing stale sessions from piling up or blocking later attempts.
+
 # MA change history
+
+## 1.0.047 development (2026-11-30)
+
+
+
+- Add a read-only app-private provider that exposes only the verified staged update package to Android with a temporary URI read grant.
+- Retry through Android’s installer intent when the direct PackageInstaller session fails; prevent repeated fallback loops and never expose arbitrary app files.
+- Add an emulator regression covering the installer URI, provider restrictions, and staged package bytes.
+
+
+## 1.0.046 development (2026-11-30)
+
+- Request Android's `UPDATE_PACKAGES_WITHOUT_USER_ACTION` permission so eligible devices can install MA's verified self-update without a per-update confirmation screen.
+- Keep the existing PackageInstaller fallback: Android may still show its own approval screen when device policy or install-source permission requires it.
+- Align Gradle's default build version with root and packaged metadata at 1.0.046 / versionCode 1033.
 
 ## 1.0.045 development (2026-11-30)
 

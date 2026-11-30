@@ -407,15 +407,10 @@ public final class MainActivity extends Activity {
         clearCompletedPendingUpdateIfInstalled();
         if (!settings.pendingUpdatePath().isEmpty()) {
             syncMandatoryUpdateGate();
-            if (userRequested && settings.pendingUpdateInstallAttempted()) {
-                settings.resetPendingUpdateInstallAttempted();
-                settings.clearPendingUpdateAwaitingPermission();
-            }
+            if (userRequested) settings.resetPendingUpdateInstallRetryBudget();
             if (settings.pendingUpdateAwaitingPermission()) {
                 if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-                    // Android may return to the app without granting this permission.
-                    // Do not reopen Settings on every 10-minute poll; the visible
-                    // mandatory-update action remains available for an explicit retry.
+                    // Do not reopen Android settings on each background/10-minute check.
                     if (userRequested) applyUpdate();
                     else showUpdate("Android의 업데이트 설치 허용이 필요합니다.");
                     return;
@@ -423,8 +418,13 @@ public final class MainActivity extends Activity {
                 settings.clearPendingUpdateAwaitingPermission();
                 settings.resetPendingUpdateInstallAttempted();
             }
-            if (!settings.pendingUpdateInstallAttempted()) applyUpdate();
-            else showUpdate("업데이트 설치 요청 중 · " + settings.pendingUpdateVersionName());
+            if (AutoUpdateModule.preparePendingInstallRetry(this, settings, System.currentTimeMillis())) {
+                applyUpdate();
+            } else if (settings.pendingUpdateInstallBlocked()) {
+                showUpdate("업데이트 설치가 중단됐습니다. 다시 시도하려면 최신 버전 확인을 누르세요.");
+            } else {
+                showUpdate("업데이트 설치 대기 중 · " + settings.pendingUpdateVersionName());
+            }
             return;
         }
         if (!updateRunning.compareAndSet(false, true)) return;
@@ -513,7 +513,7 @@ public final class MainActivity extends Activity {
         panel.addView(retry, retryParams);
         retry.setOnClickListener(v -> {
             settings.clearPendingUpdateAwaitingPermission();
-            settings.resetPendingUpdateInstallAttempted();
+            settings.resetPendingUpdateInstallRetryBudget();
             applyUpdate();
         });
         mandatoryUpdateOverlay.addView(panel, new FrameLayout.LayoutParams(-1, -1));

@@ -22,10 +22,10 @@ EMULATOR = TOOLCHAIN / "android-sdk" / "emulator" / "emulator.exe"
 AVD_NAME = "MA_A34_Sim"
 PACKAGE = "com.siny.apps.ma_3c44c3e1b8"
 APP_ID = "ma-3c44c3e1b8"
-BASE_VERSION = "1.0.034"
-BASE_CODE = 1021
-NEXT_VERSION = "1.0.036"
-NEXT_CODE = 1023
+BASE_VERSION = "1.0.040"
+BASE_CODE = 1027
+NEXT_VERSION = "1.0.049"
+NEXT_CODE = 1036
 FORCED_OLD_VERSION = "1.0.001"
 FORCED_INSTALL_CODE = 1028
 PORT = 18766
@@ -216,7 +216,7 @@ def main() -> int:
             log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest"),
                                  check=True, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace").stdout
-            if "run finished: 2 tests, 0 failed, 0 ignored" not in log:
+            if "run finished: 7 tests, 0 failed, 0 ignored" not in log:
                 raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
             if "PackageInstaller state: needs-permission" not in log:
                 raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")
@@ -263,7 +263,7 @@ def main() -> int:
                     started_emulator.terminate()
             if remaining:
                 raise RuntimeError("Disposable test app cleanup failed: " + uninstall_error)
-    print("MA AutoUpdate verified independent emergency-feed priority over broken stable metadata, automatic launch download, rollback catalog, forced older-source staging and installer handoff, then installed the old source label at the higher versionCode on the AVD; SHA rejection and Android's install-permission boundary also passed.")
+    print("MA AutoUpdate verified independent emergency-feed priority over broken stable metadata, automatic launch download, rollback catalog, forced older-source staging and installer handoff, the Android silent-self-update permission contract, and SHA rejection plus Android's install-permission boundary on the AVD.")
     return 0
 
 
