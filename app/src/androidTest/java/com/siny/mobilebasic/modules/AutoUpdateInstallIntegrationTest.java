@@ -27,8 +27,9 @@ public final class AutoUpdateInstallIntegrationTest {
 
         Bundle args = InstrumentationRegistry.getArguments();
         String manifestUrl = args.getString("localUpdateManifestUrl", "");
-        assumeTrue("The end-to-end test must use its disposable local feed.",
-                manifestUrl.startsWith("http://127.0.0.1:"));
+        assumeTrue("The end-to-end test must use a disposable local feed or the configured public GitHub feed.",
+                manifestUrl.startsWith("http://127.0.0.1:")
+                        || manifestUrl.startsWith("https://raw.githubusercontent.com/"));
 
         settings.save(settings.repository(), settings.autosyncToken(), manifestUrl);
         AutoUpdateModule updater = new AutoUpdateModule(context, settings, "");

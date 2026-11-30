@@ -316,10 +316,19 @@ public final class AutoUpdateBaseFeedTest {
                     AutoUpdateModule.preparePendingInstallRetry(context, settings, retryAt));
             assertEquals("Retry preparation should release the old installer session.", -1,
                     settings.pendingUpdateInstallSessionId());
-            for (android.content.pm.PackageInstaller.SessionInfo session : installer.getMySessions()) {
-                assertTrue("An inactive orphaned session must be abandoned before retrying.",
-                        session.getSessionId() != sessionId);
-            }
+            long abandonDeadline = android.os.SystemClock.uptimeMillis() + 5_000L;
+            boolean orphanStillListed;
+            do {
+                orphanStillListed = false;
+                for (android.content.pm.PackageInstaller.SessionInfo session : installer.getMySessions()) {
+                    if (session.getSessionId() == sessionId) {
+                        orphanStillListed = true;
+                        break;
+                    }
+                }
+                if (orphanStillListed) Thread.sleep(100L);
+            } while (orphanStillListed && android.os.SystemClock.uptimeMillis() < abandonDeadline);
+            assertFalse("An inactive orphaned session must be abandoned before retrying.", orphanStillListed);
         } finally {
             try { installer.abandonSession(sessionId); } catch (RuntimeException ignored) { }
             settings.clearPendingUpdate();

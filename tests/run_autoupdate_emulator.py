@@ -89,7 +89,12 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
     run(adb_command("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
 
     integration_env = base_env.copy()
-    integration_env["LOCAL_UPDATE_MANIFEST_URL"] = f"http://127.0.0.1:{PORT}/manifest"
+    integration_feed_url = os.environ.get(
+        "MA_AUTOUPDATE_INTEGRATION_FEED_URL", f"http://127.0.0.1:{PORT}/manifest")
+    if not (integration_feed_url.startswith("http://127.0.0.1:")
+            or integration_feed_url.startswith("https://raw.githubusercontent.com/")):
+        raise RuntimeError("The AVD integration feed must be a loopback test feed or public GitHub raw feed.")
+    integration_env["LOCAL_UPDATE_MANIFEST_URL"] = integration_feed_url
     integration_env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
     integration_env["LOCAL_UPDATE_TEST_CLASS"] = (
         "com.siny.mobilebasic.modules.AutoUpdateInstallIntegrationTest"
