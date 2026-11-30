@@ -176,7 +176,7 @@ public final class SecureSettings {
         setPendingUpdate(path, versionCode, versionName, mandatory, "");
     }
     public void setPendingUpdate(String path, long versionCode, String versionName, boolean mandatory, String message) {
-        prefs.edit().putString("pending_update_path", path).putLong("pending_update_version_code", versionCode)
+        boolean persisted = prefs.edit().putString("pending_update_path", path).putLong("pending_update_version_code", versionCode)
                 .putString("pending_update_version_name", versionName == null ? "" : versionName)
                 .putString("pending_update_message", message == null ? "" : message)
                 .putBoolean("pending_update_mandatory", mandatory)
@@ -186,7 +186,8 @@ public final class SecureSettings {
                 .putInt("pending_update_install_attempt_count", 0)
                 .putLong("pending_update_install_attempted_at", 0L)
                 .putInt("pending_update_install_session_id", -1)
-                .putBoolean("pending_update_install_blocked", false).apply();
+                .putBoolean("pending_update_install_blocked", false).commit();
+        if (!persisted) throw new IllegalStateException("Verified update recovery state could not be saved.");
     }
     public void markPendingUpdateInstallAttempted() { markPendingUpdateInstallAttempted(-1); }
     public void markPendingUpdateInstallAttempted(int sessionId) {
