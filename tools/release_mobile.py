@@ -921,6 +921,26 @@ def _candidate(project: Path, version_name: str, version_code: int, source_ref: 
         return str(release.get("html_url") or f"https://github.com/{update_owner}/{update_repo}/releases/tag/{tag}")
 
 
+def _run_promotion_avd_gate(project: Path, apk: Path, version_name: str, version_code: int) -> None:
+    """Require the signed candidate to complete the real AutoUpdate path on the disposable AVD."""
+    runner = project / "tests" / "run_autoupdate_emulator.py"
+    if not runner.is_file():
+        raise ReleaseError("Stable promotion requires the AutoUpdate AVD regression runner.")
+    env = os.environ.copy()
+    env["MA_AUTOUPDATE_CANDIDATE_APK"] = str(apk.resolve())
+    env["MA_AUTOUPDATE_EXPECTED_VERSION"] = version_name
+    env["MA_AUTOUPDATE_EXPECTED_VERSION_CODE"] = str(version_code)
+    try:
+        subprocess.run([sys.executable, str(runner)], cwd=project, env=env,
+                       check=True, timeout=15 * 60)
+    except subprocess.TimeoutExpired as exc:
+        raise ReleaseError("Stable promotion stopped: the AutoUpdate AVD regression exceeded 15 minutes.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise ReleaseError("Stable promotion stopped: the signed candidate failed the AutoUpdate AVD regression.") from exc
+    except OSError as exc:
+        raise ReleaseError("Stable promotion stopped: the AutoUpdate AVD regression could not start.") from exc
+
+
 def _promote(project: Path, tag: str) -> str:
     app, mapping, owner, repository = _load_identity(project)
     _assert_publishable_tree(project)
@@ -968,6 +988,7 @@ def _promote(project: Path, tag: str) -> str:
         apk = Path(temp_name) / "candidate.apk"
         apk.write_bytes(payload)
         _verify_apk(apk, package, version_code, str(app.get("signing_certificate_sha256", "")))
+        _run_promotion_avd_gate(project, apk, version_name, version_code)
     new_feed = dict(current_feed)
     new_feed.update({"version": version_name, "version_code": version_code,
                      "apk_url": apk_url, "sha256": digest, "release_tag": tag})

@@ -5,6 +5,11 @@
 - Distinguish APK signing-certificate mismatch from SHA-256 mismatch in the displayed recovery message.
 - Verify the stable GitHub feed, current APK, and rollback catalog, then exercise the live feed and downloaded release APK in an AVD update from 1.0.040 (1027) to 1.0.050 (1039).
 
+## AutoUpdate release workflow safeguard (2026-11-30)
+
+- Stable-feed promotion now fails closed unless the exact signed candidate completes the disposable AVD AutoUpdate/install regression first; missing test tooling, timeout, or test failure leaves the stable feed unchanged.
+- Verify this gate with release tests that require the AVD step to run before the stable-feed write and that convert an AVD failure into a blocked promotion.
+
 ## 1.0.049 released (2026-11-30)
 
 - Persist PackageInstaller attempt, session, and terminal-failure state so a killed or rejected update cannot remain stuck forever.

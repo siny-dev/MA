@@ -19,6 +19,18 @@ SPEC.loader.exec_module(release)
 
 
 class MobileReleaseTests(unittest.TestCase):
+    def test_promotion_avd_gate_fails_closed_when_emulator_regression_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner = root / "tests" / "run_autoupdate_emulator.py"
+            runner.parent.mkdir()
+            runner.write_text("# test runner fixture\n", encoding="utf-8")
+            apk = root / "candidate.apk"
+            apk.write_bytes(b"signed candidate fixture")
+            with patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "avd-test")):
+                with self.assertRaisesRegex(release.ReleaseError, "failed the AutoUpdate AVD regression"):
+                    release._run_promotion_avd_gate(root, apk, "1.0.1", 2)
+
     def test_existing_app_reuses_only_the_android_debug_key_matching_its_installed_signer(self):
         expected = "d2206ba8af559c091b82d7dd65e16f597629c361c623f93f0da10a5a43c84679"
         with tempfile.TemporaryDirectory() as temporary:
@@ -480,6 +492,14 @@ class MobileReleaseTests(unittest.TestCase):
                       "package_name": "com.siny.apps.alarm_123", "version": "1.0.0", "version_code": 1,
                       "apk_url": "", "sha256": ""}
             api_calls = []
+            avd_gate_calls = []
+
+            def avd_gate(project, candidate_apk, version_name, version_code):
+                self.assertEqual(root, project)
+                self.assertEqual(("1.0.1", 2), (version_name, version_code))
+                self.assertEqual(apk, Path(candidate_apk).read_bytes())
+                avd_gate_calls.append(candidate_apk)
+
             def api(method, url, token, payload=None, *args, **kwargs):
                 api_calls.append((method, url, payload))
                 if method == "GET" and "/releases/tags/" in url:
@@ -487,6 +507,7 @@ class MobileReleaseTests(unittest.TestCase):
                 if method == "GET" and "/contents/feeds/alarm-123/stable.json" in url:
                     return {"sha": "existing-feed-sha"}
                 if method == "PUT" and "/contents/feeds/alarm-123/stable.json" in url:
+                    self.assertEqual(1, len(avd_gate_calls), "Stable feed cannot change before the AVD gate passes.")
                     return {"commit": {"html_url": "https://github.com/siny-dev/auto-update/commit/feed"}}
                 raise AssertionError(f"unexpected GitHub request: {method} {url}")
 
@@ -494,7 +515,8 @@ class MobileReleaseTests(unittest.TestCase):
                   patch.object(release, "_stable_version", return_value=(stable, 1)),
                   patch.object(release, "_api", side_effect=api),
                   patch.object(release, "_download_public_asset", side_effect=[json.dumps(metadata).encode(), apk]),
-                  patch.object(release, "_verify_apk", return_value=digest)):
+                  patch.object(release, "_verify_apk", return_value=digest),
+                  patch.object(release, "_run_promotion_avd_gate", side_effect=avd_gate)):
                 result = release._promote(root, tag)
 
             self.assertEqual("https://github.com/siny-dev/auto-update/commit/feed", result)
