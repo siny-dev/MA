@@ -179,6 +179,8 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("The AVD integration feed must be a loopback test feed or public GitHub raw feed.")
     integration_env["LOCAL_UPDATE_MANIFEST_URL"] = integration_feed_url
     integration_env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
+    integration_env["APP_VERSION_NAME"] = BASE_VERSION
+    integration_env["APP_VERSION_CODE"] = str(BASE_CODE)
     integration_env["LOCAL_UPDATE_TEST_CLASS"] = (
         "com.siny.mobilebasic.modules.AutoUpdateInstallIntegrationTest"
     )
