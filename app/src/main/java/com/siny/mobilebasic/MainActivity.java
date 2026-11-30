@@ -408,9 +408,16 @@ public final class MainActivity extends Activity {
     private void runUpdateCheck() { runUpdateCheck(false); }
 
     private void runUpdateCheck(boolean userRequested) {
-        if (!moduleFailure.isEmpty()) return;
+        if (!moduleFailure.isEmpty()) {
+            if (BuildConfig.DEBUG) android.util.Log.i("AutoUpdateDiag", "check skipped: module contract failed");
+            return;
+        }
         clearCompletedPendingUpdateIfInstalled();
         if (!settings.pendingUpdatePath().isEmpty()) {
+            if (BuildConfig.DEBUG) android.util.Log.i("AutoUpdateDiag", "pending update found · userRequested=" + userRequested
+                    + " · versionCode=" + settings.pendingUpdateVersionCode() + " · attempted="
+                    + settings.pendingUpdateInstallAttempted() + " · awaitingPermission="
+                    + settings.pendingUpdateAwaitingPermission());
             syncMandatoryUpdateGate();
             if (userRequested && !settings.pendingUpdateMandatory()) {
                 confirmUpdate(settings.pendingUpdateVersionName(), settings.pendingUpdateVersionCode());
@@ -430,8 +437,10 @@ public final class MainActivity extends Activity {
             if (AutoUpdateModule.preparePendingInstallRetry(this, settings, System.currentTimeMillis())) {
                 applyUpdate();
             } else if (settings.pendingUpdateInstallBlocked()) {
+                if (BuildConfig.DEBUG) android.util.Log.w("AutoUpdateDiag", "pending update install retry is blocked");
                 showUpdate("업데이트 설치가 중단됐습니다. 다시 시도하려면 최신 버전 확인을 누르세요.");
             } else {
+                if (BuildConfig.DEBUG) android.util.Log.i("AutoUpdateDiag", "pending update is waiting for retry window or installer session");
                 showUpdate("업데이트 설치 대기 중 · " + settings.pendingUpdateVersionName());
             }
             return;
@@ -443,8 +452,11 @@ public final class MainActivity extends Activity {
                 String failure = null;
                 try {
                     result = userRequested ? autoupdate.checkAvailableVersion() : autoupdate.checkAndDownload();
+                    if (BuildConfig.DEBUG && result != null) android.util.Log.i("AutoUpdateDiag", "feed check result="
+                            + result.status + " · versionCode=" + result.versionCode);
                 } catch (RuntimeException e) {
                     failure = "AutoUpdate 확인 실패 · 인터넷 연결을 확인하고 다시 시도하세요.";
+                    if (BuildConfig.DEBUG) android.util.Log.e("AutoUpdateDiag", "feed check threw", e);
                 } finally {
                     updateRunning.set(false);
                 }
@@ -476,6 +488,9 @@ public final class MainActivity extends Activity {
 
     private void applyUpdate() {
         AutoUpdateModule.Result result = autoupdate.installPending(this);
+        if (BuildConfig.DEBUG) android.util.Log.i("AutoUpdateDiag", "installPending result=" + result.status
+                + " · versionCode=" + result.versionCode + " · pendingPathPresent="
+                + !settings.pendingUpdatePath().isEmpty());
         showUpdate("install-started".equals(result.status)
                 ? "MA " + settings.pendingUpdateVersionName() + " 업데이트 설치를 시작했습니다."
                 : "AutoUpdate · " + result.message);
