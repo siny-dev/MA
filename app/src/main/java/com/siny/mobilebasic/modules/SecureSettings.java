@@ -112,6 +112,21 @@ public final class SecureSettings {
     public String naverApiKeyId() { return decryptSetting(NAVER_API_KEY_ID); }
     public String naverApiKey() { return decryptSetting(NAVER_API_KEY); }
 
+    /** Returns the user-configurable values for an explicit portable backup. */
+    public AppSettingsBackup.Settings exportableSettings() {
+        return new AppSettingsBackup.Settings(repository(), repositoryBranch(), githubToken(),
+                updateManifestUrl(), geminiApiKey(), naverApiKeyId(), naverApiKey());
+    }
+
+    /** Imports a portable backup while keeping credentials encrypted in app storage. */
+    public void restoreSettings(AppSettingsBackup.Settings backup) {
+        if (backup == null) throw new IllegalArgumentException("Settings backup is required.");
+        save(backup.repository, backup.githubToken, backup.updateManifestUrl);
+        prefs.edit().putString("autosync_repository_branch",
+                backup.branch == null ? "" : backup.branch.trim()).apply();
+        saveAssistant(backup.geminiApiKey, backup.naverClientId, backup.naverClientSecret);
+    }
+
     private String decryptSetting(String preference) {
         String value = prefs.getString(preference, "");
         return value.isEmpty() ? "" : decrypt(value);

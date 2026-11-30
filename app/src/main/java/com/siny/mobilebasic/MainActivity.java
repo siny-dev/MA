@@ -45,6 +45,7 @@ import com.siny.mobilebasic.assistant.RejectedPlaceRegistry;
 
 import com.siny.mobilebasic.modules.AutoSyncModule;
 import com.siny.mobilebasic.modules.AutoUpdateModule;
+import com.siny.mobilebasic.modules.AppSettingsBackup;
 import com.siny.mobilebasic.modules.MobileJobs;
 import com.siny.mobilebasic.modules.SecureSettings;
 import com.siny.mobilebasic.storage.MobileStore;
@@ -56,6 +57,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -69,6 +71,9 @@ import java.util.concurrent.atomic.AtomicLong;
 /** MA voice assistant with shared AutoUpdate and AutoSync modules. */
 public final class MainActivity extends Activity {
     private static final int REQUEST_AUDIO = 41;
+    private static final int REQUEST_EXPORT_API_BACKUP = 51;
+    private static final int REQUEST_IMPORT_API_BACKUP = 52;
+    private AlertDialog settingsDialog;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "mobile-basic-worker");
@@ -1190,6 +1195,17 @@ public final class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         naverSecret.setTransformationMethod(PasswordTransformationMethod.getInstance());
         form.addView(naverSecret);
+        TextView backupHelp = new TextView(this);
+        backupHelp.setText("앱 설정을 파일로 보관하고 다시 불러올 수 있습니다. Gemini·NAVER 키와 GitHub 쓰기 토큰이 파일에 읽을 수 있는 텍스트로 저장됩니다.");
+        backupHelp.setTextSize(13);
+        backupHelp.setTextColor(0xff52616a);
+        form.addView(backupHelp);
+        Button exportApiSettings = actionButton("앱 설정 파일로 저장");
+        exportApiSettings.setOnClickListener(v -> confirmExportApiSettings());
+        form.addView(exportApiSettings, actionParams());
+        Button importApiSettings = actionButton("앱 설정 파일 불러오기");
+        importApiSettings.setOnClickListener(v -> openApiSettingsBackup());
+        form.addView(importApiSettings, actionParams());
         CheckBox clearAssistantKeys = new CheckBox(this);
         clearAssistantKeys.setText("저장된 MA API 키 삭제");
         form.addView(clearAssistantKeys);
@@ -1232,7 +1248,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
 
-        new AlertDialog.Builder(this).setTitle("설정").setView(scroll).setPositiveButton("저장", (dialog, which) -> {
+        settingsDialog = new AlertDialog.Builder(this).setTitle("설정").setView(scroll).setPositiveButton("저장", (dialog, which) -> {
             try {
                 String nextToken = clearToken.isChecked() ? "" : token.getText().toString();
                 if (!clearToken.isChecked() && nextToken.isEmpty()) nextToken = settings.githubToken();
@@ -1253,7 +1269,80 @@ public final class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(this, "\uc124\uc815\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc785\ub825\uac12\uc744 \ud655\uc778\ud558\uc138\uc694.", Toast.LENGTH_LONG).show();
             }
-        }).setNegativeButton("\ucde8\uc18c", null).show();
+        }).setNegativeButton("\ucde8\uc18c", null).create();
+        settingsDialog.show();
+    }
+
+    private void confirmExportApiSettings() {
+        new AlertDialog.Builder(this)
+                .setTitle("앱 설정 백업")
+                .setMessage("Gemini·NAVER 키와 GitHub 쓰기 토큰이 파일에 읽을 수 있는 텍스트로 저장됩니다. 파일을 개인적으로 보관하고 다른 사람과 공유하지 마세요.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("파일 저장", (dialog, which) -> createApiSettingsBackup())
+                .show();
+    }
+
+    private void createApiSettingsBackup() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, "MA-settings-backup.json");
+        try {
+            if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
+            startActivityForResult(intent, REQUEST_EXPORT_API_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "파일 저장 화면을 열지 못했습니다.", Toast.LENGTH_LONG).show();
+            showSettings();
+        }
+    }
+
+    private void openApiSettingsBackup() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        try {
+            if (settingsDialog != null && settingsDialog.isShowing()) settingsDialog.dismiss();
+            startActivityForResult(intent, REQUEST_IMPORT_API_BACKUP);
+        } catch (Exception e) {
+            Toast.makeText(this, "파일 선택 화면을 열지 못했습니다.", Toast.LENGTH_LONG).show();
+            showSettings();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_EXPORT_API_BACKUP && requestCode != REQUEST_IMPORT_API_BACKUP) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            showSettings();
+            return;
+        }
+        Uri uri = data.getData();
+        try {
+            if (requestCode == REQUEST_EXPORT_API_BACKUP) {
+                String backup = AppSettingsBackup.encode(AppIdentity.APP_ID, settings.exportableSettings());
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) throw new java.io.IOException("Could not open backup destination.");
+                    output.write(backup.getBytes(StandardCharsets.UTF_8));
+                    output.flush();
+                }
+                Toast.makeText(this, "앱 설정 백업 파일을 저장했습니다.", Toast.LENGTH_LONG).show();
+            } else if (requestCode == REQUEST_IMPORT_API_BACKUP) {
+                AppSettingsBackup.Settings backup;
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    backup = AppSettingsBackup.decode(input, AppIdentity.APP_ID);
+                }
+                settings.restoreSettings(backup);
+                showLocalSyncState();
+                Toast.makeText(this, "앱 설정을 불러왔습니다.", Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            String message = requestCode == REQUEST_IMPORT_API_BACKUP
+                    ? "앱 설정 파일을 읽지 못했습니다. MA 백업 파일인지 확인하세요."
+                    : "앱 설정 파일을 저장하지 못했습니다.";
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        } finally {
+            showSettings();
+        }
     }
 
     private EditText field(String hint, String value, int inputType) {

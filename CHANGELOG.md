@@ -1,3 +1,10 @@
+## 1.0.055 development (2026-12-01)
+
+- Add app-settings text backup and import for Gemini API key, NAVER Client ID/Secret, AutoSync repository/branch/write token, and AutoUpdate manifest URL.
+- Imported credentials are written back to Android Keystore-encrypted app storage. The backup is app-ID scoped and rejects malformed or oversized files.
+- Warn before export that the selected JSON file contains readable secrets; use Android's file picker to save or restore it without retyping keys.
+- Bump the build baseline to 1.0.055/versionCode 1048, above the active rollback catalog.
+
 ## 1.0.054 released (2026-12-01)
 
 - Fix the recurring “update file integrity” message when Android actually rejected a silent install: check the required permission, fall back to Android's confirmation flow, and report installer failures separately from SHA-256 failures.
