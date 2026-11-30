@@ -6,8 +6,8 @@ plugins {
     id 'com.android.application'
 }
 
-def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: '1039').toString().toInteger()
-def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: '1.0.050').toString()
+def appVersionCode = (project.findProperty('appVersionCode') ?: System.getenv('APP_VERSION_CODE') ?: '1043').toString().toInteger()
+def appVersionName = (project.findProperty('appVersionName') ?: System.getenv('APP_VERSION_NAME') ?: '1.0.054').toString()
 def instrumentationArgs = [
     localUpdateManifestUrl: System.getenv('LOCAL_UPDATE_MANIFEST_URL') ?: '',
     localUpdateVersionCode: System.getenv('LOCAL_UPDATE_VERSION_CODE') ?: '7',
