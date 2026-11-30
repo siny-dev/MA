@@ -1,4 +1,11 @@
-## 1.0.049 development (2026-11-30)
+## 1.0.050 released (2026-11-30)
+
+- Verify an AutoUpdate install result against PackageManager before clearing its staged recovery package; stale or mismatched installer callbacks no longer erase a still-needed update.
+- Recover verified pending updates after a bounded retry delay, avoid duplicate active installer sessions, and keep the staged package available across retryable failures.
+- Distinguish APK signing-certificate mismatch from SHA-256 mismatch in the displayed recovery message.
+- Verify the stable GitHub feed, current APK, and rollback catalog, then exercise the live feed and downloaded release APK in an AVD update from 1.0.040 (1027) to 1.0.050 (1039).
+
+## 1.0.049 released (2026-11-30)
 
 - Persist PackageInstaller attempt, session, and terminal-failure state so a killed or rejected update cannot remain stuck forever.
 - Retry a stranded verified update after a 30-minute backoff, with three bounded automatic attempts; avoid duplicate active installer sessions and let an explicit user retry reset the budget.
