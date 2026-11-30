@@ -186,6 +186,53 @@ public final class AutoUpdateBaseFeedTest {
         }
     }
 
+    @Test public void brokenFeedsAndDownloadsNeverReplaceTheLastVerifiedPackage() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        Bundle args = InstrumentationRegistry.getArguments();
+        String baseUrl = args.getString("localUpdateManifestUrl", "");
+        assumeTrue("Disposable local AutoUpdate feed is not configured; run the isolated AutoUpdate emulator harness.",
+                baseUrl.startsWith("http://127.0.0.1:"));
+
+        // Keep this scenario hermetic: failure tests must not quietly depend on a live recovery server.
+        updater = new AutoUpdateModule(context, settings, "");
+        settings.save(previousServer, previousToken, baseUrl);
+        AutoUpdateModule.Result staged = updater.checkAndDownload();
+        assertEquals("The control package must be staged before injecting failures: " + staged.message,
+                "update-ready", staged.status);
+        ownsTestPendingUpdate = true;
+        String protectedPath = settings.pendingUpdatePath();
+        long protectedVersion = settings.pendingUpdateVersionCode();
+        byte[] protectedBytes = java.nio.file.Files.readAllBytes(new java.io.File(protectedPath).toPath());
+
+        String[] failingFeeds = {
+                "/missing-manifest",       // gone release metadata
+                "/unavailable-manifest",   // server unavailable
+                "/redirect-loop-manifest", // proxy/CDN redirect loop
+                "/invalid-json-manifest",  // HTML proxy error returned with HTTP 200
+                "/bad-manifest",           // valid feed, incorrect digest
+                "/corrupt-package-manifest", // matching digest for a non-APK body
+                "/missing-package-manifest", // metadata exists, release asset is gone
+                "/partial-download-manifest" // connection closes halfway through the APK
+        };
+        for (String route : failingFeeds) {
+            settings.save(previousServer, previousToken, baseUrl.replace("/manifest", route));
+            AutoUpdateModule.Result failure = updater.checkAndDownload();
+            assertTrue("Injected failure was reported as a successful update for " + route
+                            + ": " + failure.status + " · " + failure.message,
+                    !"update-ready".equals(failure.status) && !"install-started".equals(failure.status)
+                            && !"up-to-date".equals(failure.status));
+            assertEquals("The previously verified package reference was lost after " + route,
+                    protectedPath, settings.pendingUpdatePath());
+            assertEquals("The pending version changed after " + route,
+                    protectedVersion, settings.pendingUpdateVersionCode());
+            assertTrue("The verified recovery package disappeared after " + route,
+                    new java.io.File(protectedPath).isFile());
+            assertTrue("A failed candidate overwrote the verified recovery package after " + route,
+                    java.util.Arrays.equals(protectedBytes,
+                            java.nio.file.Files.readAllBytes(new java.io.File(protectedPath).toPath())));
+        }
+    }
+
 
     @Test public void remoteUpdatePollingWaitsForNetworkButPendingPackagesDoNot() {
         assertFalse("A pending local install must bypass remote polling.",
@@ -216,6 +263,41 @@ public final class AutoUpdateBaseFeedTest {
                 AutoUpdateModule.shouldRetryPendingInstall(false, 0L, 0, false, true, false, now));
         assertFalse("A terminal installer failure must wait for a deliberate user retry.",
                 AutoUpdateModule.shouldRetryPendingInstall(true, 0L, 1, true, false, false, now));
+    }
+
+    @Test public void staleInstallerResultsCannotEraseOrMisreportAnUninstalledUpdate() {
+        assertFalse("A callback without a pending package must be ignored.",
+                UpdateStatusActivity.isCurrentInstallResult(false, 17, 17));
+        assertFalse("A delayed callback from an older install session must be ignored.",
+                UpdateStatusActivity.isCurrentInstallResult(true, 16, 17));
+        assertFalse("A callback without a session ID must not clear pending state.",
+                UpdateStatusActivity.isCurrentInstallResult(true, -1, 17));
+        assertFalse("A session callback must not be accepted when no session is recorded.",
+                UpdateStatusActivity.isCurrentInstallResult(true, 17, -1));
+        assertTrue("Only the currently recorded install session should be accepted.",
+                UpdateStatusActivity.isCurrentInstallResult(true, 17, 17));
+
+        assertFalse("Installer success alone must not clear a package that is not installed.",
+                UpdateStatusActivity.shouldClearAfterVerifiedInstall(1027, 1036));
+        assertTrue("The pending package may be cleared once PackageManager reports its version.",
+                UpdateStatusActivity.shouldClearAfterVerifiedInstall(1036, 1036));
+        assertTrue("A version newer than the pending one also confirms installation.",
+                UpdateStatusActivity.shouldClearAfterVerifiedInstall(1037, 1036));
+        assertFalse("A generic install failure gets one staged-file fallback.",
+                UpdateStatusActivity.shouldOpenFallbackInstaller(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE, true));
+        assertTrue("A generic install failure should use the system-installer fallback once.",
+                UpdateStatusActivity.shouldOpenFallbackInstaller(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE, false));
+        assertFalse("User cancellation is terminal and must not reopen the installer automatically.",
+                UpdateStatusActivity.shouldOpenFallbackInstaller(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED, false));
+        assertTrue("User cancellation must remain distinguishable from a transient installer error.",
+                UpdateStatusActivity.isTerminalInstallerFailure(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED));
+        assertFalse("A transient installer failure must remain retryable.",
+                UpdateStatusActivity.isTerminalInstallerFailure(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE));
     }
 
     @Test public void pendingRetryAbandonsOrphanedInactiveInstallerSession() throws Exception {
@@ -305,6 +387,35 @@ public final class AutoUpdateBaseFeedTest {
         assertEquals("MA must request Android's self-update permission.",
                 android.content.pm.PackageManager.PERMISSION_GRANTED,
                 context.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"));
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(
+                    context.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS);
+            boolean canRequestInstall = false;
+            if (info.requestedPermissions != null) {
+                for (String permission : info.requestedPermissions) {
+                    if ("android.permission.REQUEST_INSTALL_PACKAGES".equals(permission)) {
+                        canRequestInstall = true;
+                        break;
+                    }
+                }
+            }
+            assertTrue("MA must declare REQUEST_INSTALL_PACKAGES before it can reach Android's install flow.",
+                    canRequestInstall);
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            throw new AssertionError("MA package permissions could not be read.", missing);
+        }
+    }
+
+    @Test public void packageIntegrityErrorsExplainDigestAndSignerFailuresSeparately() {
+        String digest = AutoUpdateModule.safeMessage(new SecurityException(
+                "Update package SHA-256 does not match the manifest"));
+        String signer = AutoUpdateModule.safeMessage(new SecurityException(
+                "APK signing certificate does not match the installed app"));
+        assertTrue("A digest failure should identify the manifest hash mismatch.", digest.contains("SHA-256"));
+        assertTrue("A signer failure should explain that the installed app signature differs.",
+                signer.contains("서명 인증서") && signer.contains("현재 설치된 MA"));
+        assertFalse("Digest and signing failures must not collapse into the same generic message.",
+                digest.equals(signer));
     }
 
     private static boolean containsText(View view, String expected) {

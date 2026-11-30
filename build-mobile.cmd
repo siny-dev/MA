@@ -9,7 +9,7 @@ set "PATH=%JAVA_HOME%\bin;%ANDROID_HOME%\platform-tools;%PATH%"
 set "STAGE_BASE=%TOOLCHAIN%\build-staging"
 set "TASK=%~1"
 if not defined TASK set "TASK=all"
-if /I not "%TASK%"=="all" if /I not "%TASK%"=="test" if /I not "%TASK%"=="instrumented" if /I not "%TASK%"=="debug" if /I not "%TASK%"=="release" goto usage
+if /I not "%TASK%"=="all" if /I not "%TASK%"=="test" if /I not "%TASK%"=="instrumented" if /I not "%TASK%"=="instrumented-artifacts" if /I not "%TASK%"=="debug" if /I not "%TASK%"=="release" goto usage
 if not exist "%JAVA_HOME%\bin\java.exe" goto toolchain_missing
 if not exist "%ANDROID_HOME%\platforms\android-37.0\android.jar" goto toolchain_missing
 if not exist "%STAGE_BASE%" mkdir "%STAGE_BASE%"
@@ -34,6 +34,7 @@ pushd "%STAGE%"
 if errorlevel 1 goto stage_failed
 if /I "%TASK%"=="test" call gradlew.bat clean testDebugUnitTest --no-daemon
 if /I "%TASK%"=="instrumented" call gradlew.bat clean connectedDebugAndroidTest --no-daemon
+if /I "%TASK%"=="instrumented-artifacts" call gradlew.bat clean assembleDebug assembleDebugAndroidTest --no-daemon
 if /I "%TASK%"=="debug" call gradlew.bat assembleDebug --no-daemon
 if /I "%TASK%"=="all" call gradlew.bat clean testDebugUnitTest assembleDebug --no-daemon
 if /I "%TASK%"=="release" call gradlew.bat clean testDebugUnitTest assembleRelease --no-daemon
@@ -41,11 +42,19 @@ set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" goto build_failed
 if /I "%TASK%"=="all" goto copy_apk
 if /I "%TASK%"=="debug" goto copy_apk
+if /I "%TASK%"=="instrumented-artifacts" goto copy_instrumented_artifacts
 if /I "%TASK%"=="release" goto copy_release_apk
 goto success
 :copy_apk
 if not exist "%~dp0app\build\outputs\apk\debug" mkdir "%~dp0app\build\outputs\apk\debug"
 copy /Y "%STAGE%\app\build\outputs\apk\debug\app-debug.apk" "%~dp0app\build\outputs\apk\debug\app-debug.apk" >nul
+if errorlevel 1 goto apk_copy_failed
+goto success
+:copy_instrumented_artifacts
+if not exist "%~dp0app\build\outputs\avd-instrumentation" mkdir "%~dp0app\build\outputs\avd-instrumentation"
+copy /Y "%STAGE%\app\build\outputs\apk\debug\app-debug.apk" "%~dp0app\build\outputs\avd-instrumentation\app-debug.apk" >nul
+if errorlevel 1 goto apk_copy_failed
+copy /Y "%STAGE%\app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk" "%~dp0app\build\outputs\avd-instrumentation\app-debug-androidTest.apk" >nul
 if errorlevel 1 goto apk_copy_failed
 goto success
 :copy_release_apk
@@ -79,5 +88,5 @@ exit /b 1
 echo The bundled JDK 17 or Android SDK API 37 is missing.
 exit /b 1
 :usage
-echo Usage: build-mobile.cmd [test^|instrumented^|debug^|all^|release]
+echo Usage: build-mobile.cmd [test^|instrumented^|instrumented-artifacts^|debug^|all^|release]
 exit /b 2

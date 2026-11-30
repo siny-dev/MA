@@ -35,8 +35,7 @@ public final class UpdateStatusActivity extends Activity {
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         int callbackSessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
         int expectedSessionId = settings.pendingUpdateInstallSessionId();
-        if (settings.pendingUpdatePath().isEmpty()
-                || (callbackSessionId >= 0 && expectedSessionId >= 0 && callbackSessionId != expectedSessionId)) {
+        if (!isCurrentInstallResult(!settings.pendingUpdatePath().isEmpty(), callbackSessionId, expectedSessionId)) {
             finish();
             return;
         }
@@ -52,12 +51,21 @@ public final class UpdateStatusActivity extends Activity {
                 Toast.makeText(this, "Android 설치 확인 화면을 열지 못했습니다. 다시 시도할 수 있습니다.", Toast.LENGTH_LONG).show();
             }
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
-            Toast.makeText(this, "업데이트를 적용했습니다.", Toast.LENGTH_LONG).show();
+            long installedVersion = installedVersionCode();
+            if (shouldClearAfterVerifiedInstall(installedVersion, settings.pendingUpdateVersionCode())) {
+                new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
+                Toast.makeText(this, "업데이트를 적용했습니다.", Toast.LENGTH_LONG).show();
+            } else {
+                // A success callback is not enough: after process death or a stale callback,
+                // keep the verified package until PackageManager confirms the new version.
+                settings.markPendingUpdateInstallFailure(false);
+                Toast.makeText(this, "설치 결과를 확인하지 못했습니다. 업데이트 파일을 보관하고 다시 확인합니다.",
+                        Toast.LENGTH_LONG).show();
+            }
         } else {
             String stagedPath = settings.pendingUpdatePath();
-            if (status == PackageInstaller.STATUS_FAILURE && !stagedPath.isEmpty()
-                    && !settings.pendingUpdateFallbackAttempted()) {
+            if (shouldOpenFallbackInstaller(status, settings.pendingUpdateFallbackAttempted())
+                    && !stagedPath.isEmpty()) {
                 settings.markPendingUpdateFallbackAttempted();
                 try {
                     Intent fallback = AutoUpdateModule.createFallbackInstallIntent(this, this, new File(stagedPath));
@@ -70,12 +78,7 @@ public final class UpdateStatusActivity extends Activity {
                             fallbackFailure);
                 }
             }
-            boolean terminal = status == PackageInstaller.STATUS_FAILURE_ABORTED
-                    || status == PackageInstaller.STATUS_FAILURE_BLOCKED
-                    || status == PackageInstaller.STATUS_FAILURE_CONFLICT
-                    || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
-                    || status == PackageInstaller.STATUS_FAILURE_INVALID
-                    || status == PackageInstaller.STATUS_FAILURE_STORAGE;
+            boolean terminal = isTerminalInstallerFailure(status);
             settings.markPendingUpdateInstallFailure(terminal);
             Toast.makeText(this, terminal
                     ? "Android가 업데이트를 중단했습니다. 설정을 확인한 뒤 최신 버전 확인을 눌러 다시 시도하세요."
@@ -83,5 +86,35 @@ public final class UpdateStatusActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         }
         finish();
+    }
+
+    static boolean isCurrentInstallResult(boolean hasPendingUpdate, int callbackSessionId, int expectedSessionId) {
+        return hasPendingUpdate && callbackSessionId >= 0 && callbackSessionId == expectedSessionId;
+    }
+
+    static boolean shouldClearAfterVerifiedInstall(long installedVersionCode, long pendingVersionCode) {
+        return AutoUpdateModule.pendingUpdateAlreadyInstalled(installedVersionCode, pendingVersionCode);
+    }
+
+    static boolean shouldOpenFallbackInstaller(int status, boolean fallbackAlreadyAttempted) {
+        return status == PackageInstaller.STATUS_FAILURE && !fallbackAlreadyAttempted;
+    }
+
+    static boolean isTerminalInstallerFailure(int status) {
+        return status == PackageInstaller.STATUS_FAILURE_ABORTED
+                || status == PackageInstaller.STATUS_FAILURE_BLOCKED
+                || status == PackageInstaller.STATUS_FAILURE_CONFLICT
+                || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                || status == PackageInstaller.STATUS_FAILURE_INVALID
+                || status == PackageInstaller.STATUS_FAILURE_STORAGE;
+    }
+
+    private long installedVersionCode() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            return 0L;
+        }
     }
 }

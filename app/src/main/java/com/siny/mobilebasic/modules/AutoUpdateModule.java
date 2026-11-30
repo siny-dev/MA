@@ -487,7 +487,8 @@ public final class AutoUpdateModule {
         if(detail.contains("sha-256"))return "내려받은 APK의 SHA-256이 업데이트 manifest와 다릅니다.";
         if(detail.contains("package name"))return "APK 패키지명이 현재 설치된 앱과 다릅니다.";
         if(detail.contains("version code"))return "APK versionCode가 업데이트 manifest와 다릅니다.";
-        if(detail.contains("signing certificate"))return "APK 서명 인증서가 현재 설치된 앱과 다릅니다.";
+        if(detail.contains("signing certificate")||detail.contains("certificate does not match"))
+            return "업데이트 APK의 서명 인증서가 현재 설치된 MA와 다릅니다. 기존 앱 보호를 위해 설치를 중단했습니다.";
         if(detail.contains("manifest server returned http 404"))return "GitHub에서 업데이트 manifest를 찾지 못했습니다 (HTTP 404).";
         if(detail.contains("update server returned http 404"))return "GitHub 릴리스에서 APK 파일을 찾지 못했습니다 (HTTP 404).";
         if(detail.contains("redirect"))return "업데이트 주소가 안전하지 않은 리디렉션을 반환했습니다.";
