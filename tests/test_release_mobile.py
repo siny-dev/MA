@@ -16,9 +16,46 @@ SPEC = importlib.util.spec_from_file_location("release_mobile", SCRIPT)
 release = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 SPEC.loader.exec_module(release)
+RUNNER_SPEC = importlib.util.spec_from_file_location(
+    "run_autoupdate_emulator", Path(__file__).with_name("run_autoupdate_emulator.py"))
+runner = importlib.util.module_from_spec(RUNNER_SPEC)
+assert RUNNER_SPEC and RUNNER_SPEC.loader
+RUNNER_SPEC.loader.exec_module(runner)
 
 
 class MobileReleaseTests(unittest.TestCase):
+    def test_release_gate_stages_unicode_project_paths_under_ascii_temp_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "프로젝트 경로"
+            source.mkdir()
+            baseline = source / "baseline.apk"
+            candidate = source / "candidate.apk"
+            baseline.write_bytes(b"stable-release-apk")
+            candidate.write_bytes(b"candidate-release-apk")
+            staged_baseline, staged_candidate = runner.stage_release_gate_pair(root, baseline, candidate)
+            self.assertEqual(baseline.read_bytes(), staged_baseline.read_bytes())
+            self.assertEqual(candidate.read_bytes(), staged_candidate.read_bytes())
+
+    def test_release_apk_launch_smoke_rejects_an_immediate_crash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ok = lambda stdout="", returncode=0: subprocess.CompletedProcess(
+                args=[], returncode=returncode, stdout=stdout, stderr="")
+            with patch.object(runner.subprocess, "run", side_effect=[
+                    ok(), ok("Status: ok"), ok("1234"), ok("FATAL EXCEPTION: main")]):
+                with self.assertRaisesRegex(RuntimeError, "launch smoke check"):
+                    runner.assert_release_app_launches(
+                        lambda *args: ["adb", *args], "signed-candidate", Path(temporary))
+            self.assertTrue((Path(temporary) / "launch-signed-candidate.txt").is_file())
+
+    def test_release_apk_launch_smoke_accepts_a_live_non_crashing_process(self):
+        ok = lambda stdout="", returncode=0: subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=stdout, stderr="")
+        with patch.object(runner.subprocess, "run", side_effect=[
+                ok(), ok("Status: ok"), ok("1234"), ok("ActivityManager: displayed")]):
+            runner.assert_release_app_launches(lambda *args: ["adb", *args],
+                                               "stable-baseline", Path("."))
+
     def test_promotion_avd_gate_fails_closed_when_emulator_regression_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -27,9 +64,47 @@ class MobileReleaseTests(unittest.TestCase):
             runner.write_text("# test runner fixture\n", encoding="utf-8")
             apk = root / "candidate.apk"
             apk.write_bytes(b"signed candidate fixture")
+            baseline = root / "stable-baseline.apk"
+            baseline.write_bytes(b"signed stable fixture")
             with patch.object(release.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "avd-test")):
                 with self.assertRaisesRegex(release.ReleaseError, "failed the AutoUpdate AVD regression"):
-                    release._run_promotion_avd_gate(root, apk, "1.0.1", 2)
+                    release._run_promotion_avd_gate(root, apk, "1.0.1", 2, baseline,
+                                                    "1.0.0", 1, "a" * 64, "b" * 64)
+
+    def test_promotion_avd_gate_passes_exact_baseline_identity_to_runner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runner = root / "tests" / "run_autoupdate_emulator.py"
+            runner.parent.mkdir()
+            runner.write_text("# test runner fixture\n", encoding="utf-8")
+            candidate = root / "candidate.apk"
+            baseline = root / "stable-baseline.apk"
+            candidate.write_bytes(b"candidate")
+            baseline.write_bytes(b"baseline")
+            with patch.object(release.subprocess, "run") as run:
+                release._run_promotion_avd_gate(root, candidate, "1.0.1", 2, baseline,
+                                                "1.0.0", 1, "a" * 64, "b" * 64)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(str(baseline.resolve()), env["MA_AUTOUPDATE_BASELINE_APK"])
+            self.assertEqual("1.0.0", env["MA_AUTOUPDATE_BASELINE_VERSION"])
+            self.assertEqual("1", env["MA_AUTOUPDATE_BASELINE_VERSION_CODE"])
+            self.assertEqual("a" * 64, env["MA_AUTOUPDATE_BASELINE_SHA256"])
+            self.assertEqual("b" * 64, env["MA_AUTOUPDATE_SIGNER_SHA256"])
+            self.assertEqual(hashlib.sha256(b"candidate").hexdigest(),
+                             env["MA_AUTOUPDATE_CANDIDATE_SHA256"])
+
+    def test_stable_baseline_requires_exact_feed_hash_before_apk_verification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            feed = {"version": "1.0.0", "version_code": 1,
+                    "apk_url": "https://github.com/siny-dev/auto-update/releases/download/v1.0.0/stable.apk",
+                    "sha256": "0" * 64}
+            with (patch.object(release, "_download_public_asset", return_value=b"stable apk bytes"),
+                  patch.object(release, "_verify_apk") as verify):
+                with self.assertRaisesRegex(release.ReleaseError, "SHA-256 does not match"):
+                    release._prepare_stable_baseline(directory, feed,
+                                                     "com.example.app", 1, "b" * 64)
+                verify.assert_not_called()
 
     def test_existing_app_reuses_only_the_android_debug_key_matching_its_installed_signer(self):
         expected = "d2206ba8af559c091b82d7dd65e16f597629c361c623f93f0da10a5a43c84679"
@@ -488,16 +563,23 @@ class MobileReleaseTests(unittest.TestCase):
                 {"name": "release-metadata.json", "browser_download_url": asset_prefix + "release-metadata.json"},
                 {"name": "alarm-1.0.1-2.apk", "browser_download_url": asset_prefix + "alarm-1.0.1-2.apk"},
             ]}
+            stable_apk = b"previous stable apk bytes"
+            stable_digest = hashlib.sha256(stable_apk).hexdigest()
+            stable_url = "https://github.com/siny-dev/auto-update/releases/download/v1.0.0/alarm-1.0.0-1.apk"
             stable = {"schema": 1, "platform": "android", "app_id": "alarm-123",
                       "package_name": "com.siny.apps.alarm_123", "version": "1.0.0", "version_code": 1,
-                      "apk_url": "", "sha256": ""}
+                      "apk_url": stable_url, "sha256": stable_digest}
             api_calls = []
             avd_gate_calls = []
 
-            def avd_gate(project, candidate_apk, version_name, version_code):
+            def avd_gate(project, candidate_apk, version_name, version_code,
+                         baseline_apk, baseline_version, baseline_code, baseline_sha, signer):
                 self.assertEqual(root, project)
                 self.assertEqual(("1.0.1", 2), (version_name, version_code))
                 self.assertEqual(apk, Path(candidate_apk).read_bytes())
+                self.assertEqual(stable_apk, Path(baseline_apk).read_bytes())
+                self.assertEqual(("1.0.0", 1, stable_digest),
+                                 (baseline_version, baseline_code, baseline_sha))
                 avd_gate_calls.append(candidate_apk)
 
             def api(method, url, token, payload=None, *args, **kwargs):
@@ -514,7 +596,8 @@ class MobileReleaseTests(unittest.TestCase):
             with (patch.object(release, "_github_token", return_value="test-token"),
                   patch.object(release, "_stable_version", return_value=(stable, 1)),
                   patch.object(release, "_api", side_effect=api),
-                  patch.object(release, "_download_public_asset", side_effect=[json.dumps(metadata).encode(), apk]),
+                  patch.object(release, "_download_public_asset", side_effect=[
+                      json.dumps(metadata).encode(), apk, stable_apk]),
                   patch.object(release, "_verify_apk", return_value=digest),
                   patch.object(release, "_run_promotion_avd_gate", side_effect=avd_gate)):
                 result = release._promote(root, tag)

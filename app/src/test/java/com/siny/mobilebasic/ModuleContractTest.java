@@ -26,6 +26,17 @@ public final class ModuleContractTest {
         assertFalse(AutoUpdateModule.pendingUpdateAlreadyInstalled(1029L, 0L));
     }
 
+    @Test public void staleOrMismatchedFeedNeverReportsLatest() {
+        assertEquals("up-to-date", AutoUpdateModule.compareInstalledVersionToFeed(
+                1040L, "1.0.051", 1040L, "1.0.051"));
+        assertEquals("feed-behind", AutoUpdateModule.compareInstalledVersionToFeed(
+                1040L, "1.0.051", 1039L, "1.0.050"));
+        assertEquals("version-name-mismatch", AutoUpdateModule.compareInstalledVersionToFeed(
+                1040L, "1.0.051", 1040L, "1.0.050"));
+        assertEquals("update-available", AutoUpdateModule.compareInstalledVersionToFeed(
+                1039L, "1.0.050", 1040L, "1.0.051"));
+    }
+
     @Test public void autoUpdateAcceptsHttpsAndDebugLoopbackOnly() {
         assertTrue(AutoUpdateModule.isSecureUrl("https://updates.example.test/manifest.json", false));
         assertTrue(AutoUpdateModule.isSecureUrl("http://127.0.0.1:18765/manifest.json", true));
@@ -54,6 +65,9 @@ public final class ModuleContractTest {
         assertTrue(AutoUpdateModule.safeMessage(new SecurityException("Update package SHA-256 does not match the manifest")).contains("SHA-256"));
         assertTrue(AutoUpdateModule.safeMessage(new SecurityException("APK package name does not match this app")).contains("패키지명"));
         assertTrue(AutoUpdateModule.safeMessage(new SecurityException("APK signing certificate does not match the installed app")).contains("서명 인증서"));
+        String unclassifiedSecurityFailure = AutoUpdateModule.safeMessage(new SecurityException("PackageInstaller denied update session"));
+        assertTrue(unclassifiedSecurityFailure.contains("확인되지는 않았습니다"));
+        assertFalse(unclassifiedSecurityFailure.contains("SHA-256"));
     }
 
     @Test public void autoSyncRequiresAnOnlineGithubRepositoryIdentity() {

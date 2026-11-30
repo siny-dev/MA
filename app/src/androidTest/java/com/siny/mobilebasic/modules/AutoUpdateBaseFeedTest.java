@@ -51,6 +51,55 @@ public final class AutoUpdateBaseFeedTest {
         settings.save(previousServer, previousToken, previousUpdateUrl);
     }
 
+    @Test public void staleOrMismatchedFeedDoesNotClaimTheInstalledAppIsLatest() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        Bundle args = InstrumentationRegistry.getArguments();
+        String baseUrl = args.getString("localUpdateManifestUrl", "");
+        assumeTrue("Disposable local AutoUpdate feed is not configured; run the isolated AutoUpdate emulator harness.",
+                baseUrl.startsWith("http://127.0.0.1:"));
+
+        settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/stale-feed-manifest"));
+        AutoUpdateModule.Result stale = updater.checkAndDownload();
+        assertEquals("A lagging update feed must not report the installed app as latest.",
+                "feed-behind", stale.status);
+        assertTrue(stale.message.contains("최신이라고 판정하지 않았습니다"));
+
+        settings.save(previousServer, previousToken,
+                baseUrl.replace("/manifest", "/version-name-mismatch-manifest"));
+        AutoUpdateModule.Result mismatch = updater.checkAndDownload();
+        assertEquals("Equal version codes with different names must be surfaced as inconsistent metadata.",
+                "version-name-mismatch", mismatch.status);
+        assertTrue(mismatch.message.contains("versionCode는 같지만 버전명이 다릅니다"));
+        assertTrue("A stale or inconsistent feed must not stage an APK.", settings.pendingUpdatePath().isEmpty());
+    }
+
+    @Test public void retriesTransientApkDigestMismatchAndStagesOnlyTheVerifiedDownload() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        Bundle args = InstrumentationRegistry.getArguments();
+        String baseUrl = args.getString("localUpdateManifestUrl", "");
+        assumeTrue("Disposable local AutoUpdate feed is not configured; run the isolated AutoUpdate emulator harness.",
+                baseUrl.startsWith("http://127.0.0.1:"));
+        assertEquals("GitHub release assets should be fetched with a cache-busting nonce after a digest mismatch.",
+                "https://github.com/siny-dev/auto-update/releases/download/tag/MA.apk?_ma_refresh=23",
+                AutoUpdateModule.cacheBustedGithubAssetUrl(
+                        "https://github.com/siny-dev/auto-update/releases/download/tag/MA.apk", 23L));
+        String signedObjectUrl = "https://storage.example.test/package.apk?signature=keep-exact";
+        assertEquals("Signed non-GitHub URLs must remain byte-for-byte unchanged.", signedObjectUrl,
+                AutoUpdateModule.cacheBustedGithubAssetUrl(signedObjectUrl, 23L));
+
+        settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/transient-integrity-manifest"));
+        AutoUpdateModule.Result result = updater.checkAndDownload();
+        ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
+
+        assertEquals("A transient stale/corrupt CDN response should be fetched again, then verified: "
+                + result.message, "update-ready", result.status);
+        assertEquals(Long.parseLong(args.getString("localUpdateVersionCode", "7")),
+                settings.pendingUpdateVersionCode());
+        java.io.File staged = new java.io.File(settings.pendingUpdatePath());
+        assertTrue("Only a complete, verified APK should be staged after retry.",
+                staged.isFile() && staged.length() > 0L);
+    }
+
     @Test public void templateUpdaterHandlesRollbackEmergencyAndAutomaticInstallBoundary() throws Exception {
         assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
         Bundle args = InstrumentationRegistry.getArguments();
@@ -148,6 +197,8 @@ public final class AutoUpdateBaseFeedTest {
         settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/bad-manifest"));
         AutoUpdateModule.Result invalid = updater.checkAndDownload();
         assertEquals("Bad-SHA update must be rejected.", "error", invalid.status);
+        assertTrue("A persistent digest mismatch must remain clearly identified after retry.",
+                invalid.message.contains("SHA-256"));
         assertTrue("Invalid package must not be staged.", settings.pendingUpdatePath().isEmpty());
 
         settings.save(previousServer, previousToken, baseUrl);

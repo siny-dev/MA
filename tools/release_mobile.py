@@ -318,9 +318,9 @@ def _download_public_asset(url: str) -> bytes:
         with urllib.request.urlopen(request, timeout=120) as response:
             payload = response.read(MAX_APK_BYTES + 1)
     except (urllib.error.URLError, TimeoutError) as exc:
-        raise ReleaseError("The public candidate release asset could not be downloaded.") from exc
+        raise ReleaseError("The public GitHub release asset could not be downloaded.") from exc
     if not 0 < len(payload) <= MAX_APK_BYTES:
-        raise ReleaseError("The candidate release asset is empty or too large.")
+        raise ReleaseError("The GitHub release asset is empty or too large.")
     return payload
 
 
@@ -817,7 +817,7 @@ def _force_update(project: Path, source_selector: str, message: str = "") -> str
 
 
 def _verify_apk(apk: Path, package_name: str, version_code: int,
-                expected_certificate_sha256: str = "") -> str:
+                expected_certificate_sha256: str = "", expected_version_name: str = "") -> str:
     if not apk.is_file() or not 0 < apk.stat().st_size <= MAX_APK_BYTES:
         raise ReleaseError("Built APK is missing or outside the allowed size.")
     build_tools = TOOLCHAIN / "android-sdk" / "build-tools" / "36.0.0"
@@ -835,8 +835,9 @@ def _verify_apk(apk: Path, package_name: str, version_code: int,
             raise ReleaseError("Built APK signing certificate does not match the installed app; update was not published.")
     badging = _run([str(aapt), "dump", "badging", str(apk)])
     match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'", badging, re.M)
-    if not match or match.group(1) != package_name or int(match.group(2)) != version_code:
-        raise ReleaseError("Signed APK package name or versionCode does not match release metadata.")
+    if (not match or match.group(1) != package_name or int(match.group(2)) != version_code
+            or (expected_version_name and match.group(3) != expected_version_name)):
+        raise ReleaseError("Signed APK package name or version metadata does not match the update feed.")
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
     return digest
 
@@ -921,8 +922,33 @@ def _candidate(project: Path, version_name: str, version_code: int, source_ref: 
         return str(release.get("html_url") or f"https://github.com/{update_owner}/{update_repo}/releases/tag/{tag}")
 
 
-def _run_promotion_avd_gate(project: Path, apk: Path, version_name: str, version_code: int) -> None:
-    """Require the signed candidate to complete the real AutoUpdate path on the disposable AVD."""
+def _prepare_stable_baseline(directory: Path, feed: dict[str, Any],
+                             package: str, version_code: int, signer: str) -> tuple[Path, str, str]:
+    """Fetch and verify the exact APK currently advertised to installed users."""
+    try:
+        version_name, feed_code = validate_version(str(feed.get("version", "")), feed.get("version_code"))
+    except (ReleaseError, TypeError, ValueError) as exc:
+        raise ReleaseError("The current stable feed has invalid baseline version metadata.") from exc
+    if feed_code != version_code:
+        raise ReleaseError("The current stable feed versionCode changed while preparing the AVD gate.")
+    apk_url = str(feed.get("apk_url", "")).strip()
+    expected_sha = str(feed.get("sha256", "")).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ReleaseError("The current stable feed has no valid baseline APK SHA-256.")
+    payload = _download_public_asset(apk_url)
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != expected_sha:
+        raise ReleaseError("The current stable APK SHA-256 does not match its published feed.")
+    baseline = directory / "stable-baseline.apk"
+    baseline.write_bytes(payload)
+    _verify_apk(baseline, package, version_code, signer, version_name)
+    return baseline, version_name, digest
+
+
+def _run_promotion_avd_gate(project: Path, apk: Path, version_name: str, version_code: int,
+                            baseline_apk: Path, baseline_version: str, baseline_code: int,
+                            baseline_sha256: str, signer_sha256: str) -> None:
+    """Test source updater behavior and the exact stable-to-candidate Android upgrade pair."""
     runner = project / "tests" / "run_autoupdate_emulator.py"
     if not runner.is_file():
         raise ReleaseError("Stable promotion requires the AutoUpdate AVD regression runner.")
@@ -930,6 +956,12 @@ def _run_promotion_avd_gate(project: Path, apk: Path, version_name: str, version
     env["MA_AUTOUPDATE_CANDIDATE_APK"] = str(apk.resolve())
     env["MA_AUTOUPDATE_EXPECTED_VERSION"] = version_name
     env["MA_AUTOUPDATE_EXPECTED_VERSION_CODE"] = str(version_code)
+    env["MA_AUTOUPDATE_BASELINE_APK"] = str(baseline_apk.resolve())
+    env["MA_AUTOUPDATE_BASELINE_VERSION"] = baseline_version
+    env["MA_AUTOUPDATE_BASELINE_VERSION_CODE"] = str(baseline_code)
+    env["MA_AUTOUPDATE_BASELINE_SHA256"] = baseline_sha256
+    env["MA_AUTOUPDATE_SIGNER_SHA256"] = signer_sha256
+    env["MA_AUTOUPDATE_CANDIDATE_SHA256"] = hashlib.sha256(apk.read_bytes()).hexdigest()
     try:
         subprocess.run([sys.executable, str(runner)], cwd=project, env=env,
                        check=True, timeout=15 * 60)
@@ -985,10 +1017,15 @@ def _promote(project: Path, tag: str) -> str:
     if digest != metadata.get("sha256"):
         raise ReleaseError("Candidate APK SHA-256 does not match its signed release metadata.")
     with tempfile.TemporaryDirectory(prefix="siny-mobile-promote-") as temp_name:
-        apk = Path(temp_name) / "candidate.apk"
+        directory = Path(temp_name)
+        apk = directory / "candidate.apk"
         apk.write_bytes(payload)
-        _verify_apk(apk, package, version_code, str(app.get("signing_certificate_sha256", "")))
-        _run_promotion_avd_gate(project, apk, version_name, version_code)
+        signer = str(app.get("signing_certificate_sha256", ""))
+        _verify_apk(apk, package, version_code, signer, version_name)
+        baseline, baseline_version, baseline_digest = _prepare_stable_baseline(
+            directory, current_feed, package, stable_code, signer)
+        _run_promotion_avd_gate(project, apk, version_name, version_code,
+                                baseline, baseline_version, stable_code, baseline_digest, signer)
     new_feed = dict(current_feed)
     new_feed.update({"version": version_name, "version_code": version_code,
                      "apk_url": apk_url, "sha256": digest, "release_tag": tag})

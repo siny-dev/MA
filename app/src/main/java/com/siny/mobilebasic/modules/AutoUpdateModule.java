@@ -41,6 +41,7 @@ public final class AutoUpdateModule {
     public static final long BACKGROUND_INTERVAL_MS = 15L * 60L * 1000L;
     private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
     private static final long MAX_APK_BYTES = 256L * 1024L * 1024L;
+    private static final int MAX_APK_DIGEST_ATTEMPTS = 2;
     private static final Object UPDATE_LOCK = new Object();
     private final Context context;
     private final SecureSettings settings;
@@ -94,7 +95,15 @@ public final class AutoUpdateModule {
             String apkUrl=manifest.getString("apk_url").trim();
             String sha=manifest.getString("sha256").toLowerCase(Locale.ROOT);
             if(version<=0||versionName.isEmpty())return new Result("blocked","업데이트 버전 정보가 올바르지 않습니다.",0L);
-            if(version<=installed)return new Result("up-to-date","최신 버전입니다.",version,versionName);
+            if(version<=installed){
+                String installedName=installedVersionName();
+                String comparison=compareInstalledVersionToFeed(installed,installedName,version,versionName);
+                if("up-to-date".equals(comparison))return new Result(comparison,"최신 버전입니다.",version,versionName);
+                if("feed-behind".equals(comparison))return new Result(comparison,
+                        "업데이트 저장소 버전이 현재 설치 버전보다 낮습니다. 최신이라고 판정하지 않았습니다.",version,versionName);
+                return new Result(comparison,
+                        "설치 버전과 저장소의 versionCode는 같지만 버전명이 다릅니다. 업데이트 정보를 확인하세요.",version,versionName);
+            }
             return downloadAndPrepare(version,versionName,apkUrl,sha,"update",false);
         }catch(Exception e){
             if (isDebuggable()) android.util.Log.e("AutoUpdateDiag", "Stable feed check failed: " + e.getClass().getSimpleName() + " · " + safeMessage(e), e);
@@ -213,10 +222,19 @@ public final class AutoUpdateModule {
         File target=new File(directory,prefix+"-"+version+".apk");
         File temporary=new File(directory,prefix+"-"+version+".part");
         try{
-            if(temporary.exists()&&!temporary.delete())return new Result("error","이전 다운로드 임시 파일을 정리하지 못했습니다.",version,versionName);
-            download(apkUrl,temporary);
-            if(temporary.length()<=0||temporary.length()>MAX_APK_BYTES)throw new IOException("Update package size is outside the allowed range");
-            if(!sha256(temporary).equals(sha))throw new SecurityException("Update package SHA-256 does not match the manifest");
+            boolean digestMatched=false;
+            for(int attempt=0;attempt<MAX_APK_DIGEST_ATTEMPTS;attempt++){
+                if(temporary.exists()&&!temporary.delete())throw new IOException("Could not remove the previous partial update package");
+                String requestUrl=cacheBustedGithubAssetUrl(apkUrl,System.currentTimeMillis()+attempt);
+                download(requestUrl,temporary);
+                if(temporary.length()<=0||temporary.length()>MAX_APK_BYTES)throw new IOException("Update package size is outside the allowed range");
+                if(sha256(temporary).equals(sha)){
+                    digestMatched=true;
+                    break;
+                }
+                if(isDebuggable())android.util.Log.w("AutoUpdateDiag","Downloaded APK SHA-256 did not match on attempt "+(attempt+1)+"/"+MAX_APK_DIGEST_ATTEMPTS);
+            }
+            if(!digestMatched)throw new SecurityException("Update package SHA-256 does not match the manifest after a fresh download retry");
             verifyApk(temporary,version);
             replaceAtomically(temporary,target);
             settings.setPendingUpdate(target.getAbsolutePath(),version,versionName,mandatory,displayMessage);
@@ -265,7 +283,7 @@ public final class AutoUpdateModule {
             PackageInstaller installer=context.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(context.getPackageName());params.setSize(apk.length());
-            if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            configureUserActionRequirement(params, context);
             int sessionId=-1;
             try{
                 sessionId=installer.createSession(params);
@@ -294,6 +312,31 @@ public final class AutoUpdateModule {
                     ? "Android 설치기가 업데이트 적용을 거부했습니다. 업데이트 확인을 다시 시도해 주세요."
                     : "Android 설치 단계에서 업데이트를 적용하지 못했습니다. 최신 버전을 다시 확인하세요.";
             return new Result("error",message,settings.pendingUpdateVersionCode());
+        }
+    }
+
+    static int userActionRequirement(boolean hasUpdateWithoutUserActionPermission) {
+        return userActionRequirement(Build.VERSION.SDK_INT, hasUpdateWithoutUserActionPermission);
+    }
+
+    static int userActionRequirement(int sdkInt, boolean hasUpdateWithoutUserActionPermission) {
+        if (sdkInt < 31) return -1;
+        return hasUpdateWithoutUserActionPermission
+                ? PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                : PackageInstaller.SessionParams.USER_ACTION_REQUIRED;
+    }
+
+    private static void configureUserActionRequirement(PackageInstaller.SessionParams params, Context context) {
+        int requirement = userActionRequirement(context.checkSelfPermission(
+                "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") == PackageManager.PERMISSION_GRANTED);
+        if (requirement < 0) return;
+        try {
+            params.setRequireUserAction(requirement);
+        } catch (SecurityException denied) {
+            // Android decides whether this app is eligible for a no-confirmation update.
+            // A permission or platform-policy denial must degrade to the normal installer flow,
+            // not be misreported as a corrupt APK or stop the update before creating a session.
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         }
     }
 
@@ -396,6 +439,20 @@ public final class AutoUpdateModule {
         return Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
     }
 
+    private String installedVersionName() throws PackageManager.NameNotFoundException{
+        PackageInfo info=context.getPackageManager().getPackageInfo(context.getPackageName(),0);
+        return info.versionName==null?"":info.versionName.trim();
+    }
+
+    public static String compareInstalledVersionToFeed(long installedCode,String installedName,
+                                                       long feedCode,String feedName){
+        if(feedCode>installedCode)return "update-available";
+        if(feedCode<installedCode)return "feed-behind";
+        String installed=installedName==null?"":installedName.trim();
+        String published=feedName==null?"":feedName.trim();
+        return installed.equals(published)?"up-to-date":"version-name-mismatch";
+    }
+
     private void verifyApk(File file,long expectedVersion) throws Exception{
         PackageManager pm=context.getPackageManager();
         int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
@@ -427,6 +484,19 @@ public final class AutoUpdateModule {
     public static String cacheBustedManifestUrl(String value,long nonce){
         if(value==null||value.trim().isEmpty())throw new IllegalArgumentException("Update manifest URL is empty.");
         return value+(value.contains("?")?"&":"?")+"_ma_refresh="+nonce;
+    }
+
+    static String cacheBustedGithubAssetUrl(String value,long nonce){
+        if(value==null||value.trim().isEmpty())throw new IllegalArgumentException("Update APK URL is empty.");
+        try{
+            URI uri=URI.create(value);
+            String path=uri.getPath()==null?"":uri.getPath();
+            String[] segments=path.split("/");
+            boolean githubReleaseAsset="github.com".equalsIgnoreCase(uri.getHost())
+                    &&segments.length>=6&&"releases".equals(segments[3])&&"download".equals(segments[4]);
+            if(!githubReleaseAsset)return value;
+            return value+(value.contains("?")?"&":"?")+"_ma_refresh="+nonce;
+        }catch(RuntimeException invalid){return value;}
     }
 
     private HttpURLConnection openFollowingRedirects(String value,String accept) throws IOException{
@@ -492,7 +562,7 @@ public final class AutoUpdateModule {
         if(detail.contains("manifest server returned http 404"))return "GitHub에서 업데이트 manifest를 찾지 못했습니다 (HTTP 404).";
         if(detail.contains("update server returned http 404"))return "GitHub 릴리스에서 APK 파일을 찾지 못했습니다 (HTTP 404).";
         if(detail.contains("redirect"))return "업데이트 주소가 안전하지 않은 리디렉션을 반환했습니다.";
-        if(e instanceof SecurityException)return "업데이트 파일 무결성 검증에 실패했습니다.";
+        if(e instanceof SecurityException)return "업데이트 보안 검사가 실패했습니다. 파일 무결성 오류로 확인되지는 않았습니다.";
         if(e instanceof IOException)return "업데이트 서버 접속 또는 파일 다운로드에 실패했습니다.";
         return "업데이트 manifest 주소나 형식을 확인하세요.";
     }

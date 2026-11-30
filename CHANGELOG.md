@@ -5,10 +5,27 @@
 - Distinguish APK signing-certificate mismatch from SHA-256 mismatch in the displayed recovery message.
 - Verify the stable GitHub feed, current APK, and rollback catalog, then exercise the live feed and downloaded release APK in an AVD update from 1.0.040 (1027) to 1.0.050 (1039).
 
+## AutoUpdate integrity-error root cause and retry (unreleased, 2026-12-01)
+
+- The repeated legacy integrity message was not proof of a bad APK hash. Historical 1.0.042 source requests silent installation without checking for Android's required permission, and its generic `SecurityException` handler labels installer failures as file-integrity failures. The current path checks the permission and falls back to Android's normal confirmation flow; PackageInstaller errors are reported separately.
+- Close the APK write stream before committing the PackageInstaller session. This fixes the separate installer rejection that was also previously surfaced through the same integrity-error message.
+- When an APK download's SHA-256 differs from the release manifest, discard the bytes and perform one fresh download before failing; never stage a package unless the digest, package, version, and signing certificate all validate.
+- Add a cache-busting nonce only to GitHub release asset URLs for the retry. Leave signed object-storage URLs untouched so their signatures remain valid.
+- Add AVD coverage where the first APK response is corrupt and the second is valid, plus a persistent wrong-digest case that must still fail closed without staging an APK.
+
 ## AutoUpdate release workflow safeguard (2026-11-30)
 
 - Stable-feed promotion now fails closed unless the exact signed candidate completes the disposable AVD AutoUpdate/install regression first; missing test tooling, timeout, or test failure leaves the stable feed unchanged.
 - Verify this gate with release tests that require the AVD step to run before the stable-feed write and that convert an AVD failure into a blocked promotion.
+
+## Stable-to-candidate release gate follow-up (2026-12-01)
+
+- Before promotion, download the exact APK advertised by the current stable feed and verify its feed SHA-256, package, version name/code, and signing certificate. Missing, stale, or mismatched baseline data blocks promotion before the stable pointer changes.
+- Test two distinct paths on the disposable AVD: the current-source updater simulation uses a same-signer debug baseline/candidate pair, while Android separately upgrades the exact archived stable release APK to the release-signed candidate. This prevents a debug/release signing mismatch from invalidating the updater simulation and prevents rebuilt historical source from standing in for an actual released APK.
+- Launch both release-signed APKs on the AVD before promotion: confirm the currently advertised stable build starts, then confirm the upgraded candidate starts with its expected installed version. Immediate process crashes or missing launcher activity now block promotion and preserve the stable feed.
+- Stage the exact signed APKs under the temporary ASCII test path before invoking Android SDK tools. This keeps release verification working when a project folder contains Korean or other non-ASCII characters.
+- Do not label a device “latest” when the update feed's versionCode is behind the installed build, or when the code matches but the version name differs. Show a feed-behind or version-metadata mismatch state instead; the emulator now injects both cases and checks the displayed result.
+- Ran the promotion gate locally without publishing: archived MA 1.0.050/versionCode 1039 and the locally signed 1.0.054/versionCode 1043 candidate both launched on the AVD, the exact baseline upgraded to the candidate, and all 11 current-source AutoUpdate instrumentation cases plus launch-to-install passed. The GitHub stable feed was not changed.
 
 ## 1.0.049 released (2026-11-30)
 
@@ -193,3 +210,11 @@
 - Bumped the template app version to 1.0.1 (versionCode 2); the app generator explicitly resets new programs to 1.0.0 (versionCode 1).
 - Verified the signed release build, release metadata, APK package/version identity, candidate promotion flow, and rollback version selection with local tests.
 
+## AutoUpdate recovery follow-up (unreleased, 2026-11-30)
+
+- Verify an AutoUpdate install result against PackageManager before clearing its staged recovery package; stale or mismatched installer callbacks no longer erase a still-needed update.
+- Request `USER_ACTION_NOT_REQUIRED` only when the running app declares Android's `UPDATE_PACKAGES_WITHOUT_USER_ACTION` permission; otherwise use Android's normal user-confirmed installer path. If Android rejects the session, fall back to the system installer instead of calling the APK corrupt.
+- Stop describing generic Android `SecurityException` failures as SHA-256 corruption; reserve the integrity message for actual digest, package, version, or signing checks.
+- Reproduced the legacy 1.0.042 behavior on the AVD: its downloaded 1.0.050 APK had the expected SHA-256, but the installed 1.0.042 binary still reported an integrity error. The 1.0.042 manifest lacks the update-without-user-action permission, so this source fix cannot be injected into that already-installed binary.
+- Revalidated unit tests and the current-source AVD update flow. The AVD runner now labels its historical version metadata as a current-source test build, not as the archived 1.0.040 APK.
+- Rechecked the live GitHub AutoUpdate feed read-only: MA 1.0.050/versionCode 1039 and all three rollback APKs match their SHA-256, signer, package, and version metadata.

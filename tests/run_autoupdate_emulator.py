@@ -26,6 +26,7 @@ TEST_PACKAGE = PACKAGE + ".test"
 APP_ID = "ma-3c44c3e1b8"
 BASE_VERSION = "1.0.040"
 BASE_CODE = 1027
+# This is the current checkout built with historical version metadata; it is not the archived 1.0.040 release APK.
 NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.049")
 NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1036"))
 FORCED_OLD_VERSION = "1.0.001"
@@ -49,6 +50,88 @@ def installed_version_code(adb_command: list[str]) -> int:
                             capture_output=True, text=True, encoding="utf-8", errors="replace")
     match = re.search(r"\bversionCode=(\d+)\b", result.stdout)
     return int(match.group(1)) if match else 0
+
+
+def verify_release_apk(path: Path, expected_version: str, expected_code: int,
+                       expected_sha256: str, expected_signer: str) -> None:
+    if not path.is_file():
+        raise RuntimeError(f"Release gate APK is missing: {path}")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        raise RuntimeError(f"Release gate APK SHA-256 does not match the verified feed: {path.name}")
+    build_tools = TOOLCHAIN / "android-sdk" / "build-tools" / "36.0.0"
+    aapt = build_tools / "aapt.exe"
+    apksigner = build_tools / "lib" / "apksigner.jar"
+    java = TOOLCHAIN / "jdk17" / "jdk-17.0.21+9" / "bin" / "java.exe"
+    if not aapt.is_file() or not apksigner.is_file() or not java.is_file():
+        raise RuntimeError("Bundled APK identity/signature verification tools are missing.")
+    badging = subprocess.run([str(aapt), "dump", "badging", str(path)], check=True,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'", badging, re.M)
+    if (not match or match.group(1) != PACKAGE or int(match.group(2)) != expected_code
+            or match.group(3) != expected_version):
+        raise RuntimeError(f"Release gate APK package/version does not match the feed: {path.name}")
+    signer = subprocess.run([str(java), "-Xmx1G", "-jar", str(apksigner), "verify",
+                             "--verbose", "--print-certs", str(path)], check=True,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    actual = {re.sub(r"[^0-9a-f]", "", value.casefold()) for value in re.findall(
+        r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F:]+)", signer)}
+    expected = re.sub(r"[^0-9a-f]", "", expected_signer.casefold())
+    if not expected or expected not in actual:
+        raise RuntimeError(f"Release gate APK signing certificate does not match the MA signer: {path.name}")
+
+
+def stage_release_gate_pair(temp: Path, baseline: Path, candidate: Path) -> tuple[Path, Path]:
+    """Copy APKs under the ASCII temp root so Android SDK tools accept paths with non-ASCII project names."""
+    staged_baseline = temp / "promotion-baseline.apk"
+    staged_candidate = temp / "promotion-candidate.apk"
+    shutil.copyfile(baseline, staged_baseline)
+    shutil.copyfile(candidate, staged_candidate)
+    return staged_baseline, staged_candidate
+
+
+def assert_installed_version(adb_command, version: str, code: int) -> None:
+    result = subprocess.run(adb_command("shell", "dumpsys", "package", PACKAGE), check=True,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    actual_code = re.search(r"\bversionCode=(\d+)\b", result)
+    actual_name = re.search(r"\bversionName=([^\s]+)", result)
+    if (not actual_code or int(actual_code.group(1)) != code
+            or not actual_name or actual_name.group(1) != version):
+        raise RuntimeError(f"AVD installed package is not the expected {version} ({code}).")
+
+
+def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
+    """Smoke-launch a release-signed APK and reject immediate process crashes."""
+    run(adb_command("logcat", "-c"))
+    launch = subprocess.run(
+        adb_command("shell", "am", "start", "-W", "-n",
+                    PACKAGE + "/com.siny.mobilebasic.MainActivity"),
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+    if launch.returncode != 0 or "Status: ok" not in launch.stdout:
+        raise RuntimeError(f"AVD could not launch {label}:\n{launch.stdout}\n{launch.stderr}")
+
+    deadline = time.monotonic() + 20
+    pid = ""
+    while time.monotonic() < deadline:
+        process = subprocess.run(adb_command("shell", "pidof", PACKAGE), check=False,
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=10)
+        pid = process.stdout.strip()
+        if process.returncode == 0 and pid:
+            break
+        time.sleep(0.5)
+    time.sleep(1)
+    log = subprocess.run(adb_command("logcat", "-d", "-t", "2000"), check=False,
+                         capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=20)
+    diagnostics = log.stdout
+    crash = re.search(r"FATAL EXCEPTION|Fatal signal \d+|Process:\s*" + re.escape(PACKAGE), diagnostics)
+    if not pid or log.returncode != 0 or crash:
+        excerpt = diagnostics[-12000:] if diagnostics else log.stderr
+        failure = temp / ("launch-" + re.sub(r"[^a-z0-9_-]+", "-", label.casefold()) + ".txt")
+        failure.write_text(launch.stdout + "\n" + launch.stderr + "\n" + excerpt, encoding="utf-8")
+        raise RuntimeError(f"{label} failed its release APK launch smoke check; details: {failure}")
 
 
 def approve_installer_dialog(adb_command: list[str], temp: Path) -> bool:
@@ -280,13 +363,31 @@ def main() -> int:
         )
         run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(builder)])
         candidate_override = os.environ.get("MA_AUTOUPDATE_CANDIDATE_APK", "").strip()
-        if candidate_override:
-            candidate = Path(candidate_override).expanduser().resolve()
-            if not candidate.is_file():
-                raise RuntimeError(f"Configured AutoUpdate candidate APK does not exist: {candidate}")
-        else:
-            candidate = temp / "candidate.apk"
-            shutil.copy2(ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk", candidate)
+        release_candidate = Path(candidate_override).expanduser().resolve() if candidate_override else None
+        release_baseline_override = os.environ.get("MA_AUTOUPDATE_BASELINE_APK", "").strip()
+        release_baseline = Path(release_baseline_override).expanduser().resolve() if release_baseline_override else None
+        if bool(release_candidate) != bool(release_baseline):
+            raise RuntimeError("Promotion AVD gate requires both the current stable APK and signed candidate APK.")
+        if release_candidate and release_baseline:
+            release_baseline, release_candidate = stage_release_gate_pair(
+                temp, release_baseline, release_candidate)
+            verify_release_apk(
+                release_baseline, os.environ.get("MA_AUTOUPDATE_BASELINE_VERSION", ""),
+                int(os.environ.get("MA_AUTOUPDATE_BASELINE_VERSION_CODE", "0")),
+                os.environ.get("MA_AUTOUPDATE_BASELINE_SHA256", ""),
+                os.environ.get("MA_AUTOUPDATE_SIGNER_SHA256", ""),
+            )
+            verify_release_apk(
+                release_candidate, os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", ""),
+                int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "0")),
+                os.environ.get("MA_AUTOUPDATE_CANDIDATE_SHA256", ""),
+                os.environ.get("MA_AUTOUPDATE_SIGNER_SHA256", ""),
+            )
+        # The internal updater simulation must use a same-signer debug pair. A
+        # production candidate cannot replace that test APK because its release
+        # signer is intentionally different from the disposable debug signer.
+        candidate = temp / "source-candidate.apk"
+        shutil.copy2(ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk", candidate)
         digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
 
         forced_builder = temp / "build-forced-old-source.cmd"
@@ -329,6 +430,8 @@ def main() -> int:
             return json.dumps(value).encode("utf-8")
 
         normal = manifest(NEXT_VERSION, NEXT_CODE)
+        stale_feed = manifest(BASE_VERSION, BASE_CODE - 1)
+        version_name_mismatch = manifest("1.0.039", BASE_CODE)
         rollback_versions = [{
             "version": FORCED_OLD_VERSION, "source_version_code": 1,
             "version_code": FORCED_INSTALL_CODE,
@@ -360,9 +463,11 @@ def main() -> int:
         bad_feed = manifest(NEXT_VERSION, NEXT_CODE, bad_sha=True)
         corrupt_package_feed = manifest(NEXT_VERSION, NEXT_CODE, apk_path="/corrupt.apk",
                                         digest_override=corrupt_digest)
+        transient_integrity_feed = manifest(NEXT_VERSION, NEXT_CODE, apk_path="/transient.apk")
         missing_package_feed = manifest(NEXT_VERSION, NEXT_CODE, apk_path="/missing.apk")
         partial_download_feed = manifest(NEXT_VERSION, NEXT_CODE, apk_path="/partial.apk")
         invalid_json = b"<html><body>temporary proxy error</body></html>"
+        transient_apk_requests = [0]
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -374,12 +479,15 @@ def main() -> int:
                     return
                 routes = {
                     "/manifest": (normal, "application/json"),
+                    "/stale-feed-manifest": (stale_feed, "application/json"),
+                    "/version-name-mismatch-manifest": (version_name_mismatch, "application/json"),
                     "/independent-emergency-manifest": (emergency_feed, "application/json"),
                     "/emergency-manifest": (emergency_feed, "application/json"),
                     "/rollback-manifest": (rollback_feed, "application/json"),
                     "/bad-manifest": (bad_feed, "application/json"),
                     "/invalid-json-manifest": (invalid_json, "text/html"),
                     "/corrupt-package-manifest": (corrupt_package_feed, "application/json"),
+                    "/transient-integrity-manifest": (transient_integrity_feed, "application/json"),
                     "/missing-package-manifest": (missing_package_feed, "application/json"),
                     "/partial-download-manifest": (partial_download_feed, "application/json"),
                     "/candidate.apk": (candidate.read_bytes(), "application/vnd.android.package-archive"),
@@ -394,6 +502,15 @@ def main() -> int:
                     return
                 if path == "/missing.apk":
                     self.send_error(404)
+                    return
+                if path == "/transient.apk":
+                    transient_apk_requests[0] += 1
+                    body = corrupt_apk if transient_apk_requests[0] == 1 else candidate.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/vnd.android.package-archive")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                     return
                 if path == "/partial.apk":
                     body = candidate.read_bytes()
@@ -424,6 +541,33 @@ def main() -> int:
         thread.start()
         try:
             run(adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}"))
+            if release_baseline and release_candidate:
+                # Exercise the exact previous stable binary -> exact signed
+                # candidate transition before testing the current source updater.
+                install_baseline = subprocess.run(adb("install", str(release_baseline)), check=True,
+                                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if "Success" not in install_baseline.stdout:
+                    raise RuntimeError("AVD did not install the exact stable release APK.")
+                baseline_version = os.environ["MA_AUTOUPDATE_BASELINE_VERSION"]
+                baseline_code = int(os.environ["MA_AUTOUPDATE_BASELINE_VERSION_CODE"])
+                assert_installed_version(adb, baseline_version, baseline_code)
+                assert_release_app_launches(adb, "stable-baseline", temp)
+                run(adb("shell", "am", "force-stop", PACKAGE), check=False)
+                install_candidate = subprocess.run(adb("install", "-r", str(release_candidate)), check=True,
+                                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if "Success" not in install_candidate.stdout:
+                    raise RuntimeError("Android rejected the signed candidate over the exact stable release APK: "
+                                       + install_candidate.stdout + install_candidate.stderr)
+                assert_installed_version(
+                    adb, os.environ["MA_AUTOUPDATE_EXPECTED_VERSION"],
+                    int(os.environ["MA_AUTOUPDATE_EXPECTED_VERSION_CODE"]),
+                )
+                assert_release_app_launches(adb, "signed-candidate", temp)
+                run(adb("shell", "am", "force-stop", PACKAGE), check=False)
+                removed = subprocess.run(adb("uninstall", PACKAGE), check=True, capture_output=True,
+                                         text=True, encoding="utf-8", errors="replace")
+                if "Success" not in removed.stdout:
+                    raise RuntimeError("Could not reset the disposable AVD after the stable-to-candidate check.")
             env = base_env.copy()
             env["LOCAL_UPDATE_MANIFEST_URL"] = f"http://127.0.0.1:{PORT}/manifest"
             env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
@@ -447,7 +591,7 @@ def main() -> int:
             log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest"),
                                  check=True, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace").stdout
-            if "run finished: 10 tests, 0 failed, 0 ignored" not in log:
+            if "run finished: 12 tests, 0 failed, 0 ignored" not in log:
                 raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
             if "PackageInstaller state: needs-permission" not in log:
                 raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")
@@ -497,7 +641,8 @@ def main() -> int:
                     started_emulator.terminate()
             if remaining:
                 raise RuntimeError("Disposable test app cleanup failed: " + uninstall_error)
-    print(f"MA AutoUpdate adversarial checks passed on the AVD: failed feeds/downloads preserved the last verified package; stale callbacks were rejected; rollback and installer permission cases were exercised; launching installed MA advanced {BASE_CODE} to {NEXT_CODE}, and its pending state cleared only after PackageManager confirmed installation.")
+    release_pair = "; exact stable release APK upgraded to the signed candidate on Android" if release_baseline else ""
+    print(f"MA AutoUpdate adversarial checks passed on the AVD using the current source built with version metadata {BASE_VERSION}/{BASE_CODE} (not the archived release APK): failed feeds/downloads preserved the last verified package; stale callbacks were rejected; rollback and installer permission cases were exercised; the source build advanced to {NEXT_VERSION}/{NEXT_CODE}, and its pending state cleared only after PackageManager confirmed installation{release_pair}.")
     return 0
 
 
