@@ -516,6 +516,11 @@ def main() -> int:
                 baseline_version = os.environ["MA_AUTOUPDATE_BASELINE_VERSION"]
                 baseline_code = int(os.environ["MA_AUTOUPDATE_BASELINE_VERSION_CODE"])
                 assert_installed_version(adb, baseline_version, baseline_code)
+                # The runner owns this disposable AVD, so preconfigure Android's
+                # per-source install gate. Otherwise the baseline can correctly
+                # open Settings for the already-published candidate while this
+                # helper is only trying to smoke-launch the package.
+                run(adb("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
                 assert_release_app_launches(adb, "stable-baseline", temp)
                 run(adb("shell", "am", "force-stop", PACKAGE), check=False)
                 install_candidate = subprocess.run(adb("install", "-r", str(release_candidate)), check=True,
