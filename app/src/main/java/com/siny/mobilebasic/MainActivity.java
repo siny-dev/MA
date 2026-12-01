@@ -123,6 +123,7 @@ public final class MainActivity extends Activity {
     private MediaPlayer clovaPlayer;
     private File clovaAudioFile;
     private volatile long clovaVoiceRetryAfterMillis;
+    private boolean installPermissionSettingsOpened;
     private volatile String destinationRequest = "";
     private final Runnable maxRecordingTime = this::finishVoiceInput;
 
@@ -491,7 +492,19 @@ public final class MainActivity extends Activity {
         showUpdate("install-started".equals(result.status)
                 ? "MA " + settings.pendingUpdateVersionName() + " 자동 업데이트를 적용하고 있습니다."
                 : "AutoUpdate · " + result.message);
+        if ("needs-permission".equals(result.status)) openInstallPermissionSettings();
         syncMandatoryUpdateGate();
+    }
+
+    private void openInstallPermissionSettings() {
+        if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()
+                || installPermissionSettingsOpened) return;
+        installPermissionSettingsOpened = true;
+        try {
+            startActivity(AutoUpdateModule.createInstallPermissionSettingsIntent(this));
+        } catch (Exception e) {
+            showUpdate("Android 설정에서 MA의 출처별 앱 설치를 한 번 허용해야 자동 업데이트됩니다.");
+        }
     }
 
     private void syncMandatoryUpdateGate() {

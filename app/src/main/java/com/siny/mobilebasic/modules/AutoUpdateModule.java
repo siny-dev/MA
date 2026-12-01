@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 
 import com.siny.mobilebasic.AppIdentity;
 
@@ -367,7 +368,7 @@ public final class AutoUpdateModule {
     }
 
     static int userActionRequirement(int sdkInt, boolean hasUpdateWithoutUserActionPermission) {
-        if (sdkInt < 31) return -1;
+        if (sdkInt < 31 || !hasUpdateWithoutUserActionPermission) return -1;
         return PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED;
     }
 
@@ -384,15 +385,9 @@ public final class AutoUpdateModule {
         }
     }
 
-
-    static Intent createFallbackInstallIntent(Context context, Activity activity, File stagedApk) throws IOException {
-        Uri uri = StagedUpdateProvider.uriForStagedApk(context, stagedApk);
-        Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setClipData(android.content.ClipData.newUri(context.getContentResolver(), "Verified app update", uri));
-        if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return intent;
+    public static Intent createInstallPermissionSettingsIntent(Context context) {
+        return new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                .setData(Uri.parse("package:" + context.getPackageName()));
     }
 
     static final int MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS = 3;

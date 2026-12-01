@@ -31,11 +31,6 @@
             android:exported="false"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <provider
-            android:name=".modules.StagedUpdateProvider"
-            android:authorities="${applicationId}.staged-updates"
-            android:exported="false"
-            android:grantUriPermissions="true" />
         <service
             android:name=".modules.SyncJobService"
             android:exported="false"

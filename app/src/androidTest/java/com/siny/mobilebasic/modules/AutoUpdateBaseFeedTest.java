@@ -334,15 +334,6 @@ public final class AutoUpdateBaseFeedTest {
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1036, 1036));
         assertTrue("A version newer than the pending one also confirms installation.",
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1037, 1036));
-        assertFalse("A generic install failure must never open a visible installer.",
-                UpdateStatusActivity.shouldOpenFallbackInstaller(
-                        android.content.pm.PackageInstaller.STATUS_FAILURE, true));
-        assertFalse("A generic install failure must not use the system-installer fallback.",
-                UpdateStatusActivity.shouldOpenFallbackInstaller(
-                        android.content.pm.PackageInstaller.STATUS_FAILURE, false));
-        assertFalse("User cancellation must not reopen the installer automatically.",
-                UpdateStatusActivity.shouldOpenFallbackInstaller(
-                        android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED, false));
         assertTrue("User cancellation must remain distinguishable from a transient installer error.",
                 UpdateStatusActivity.isTerminalInstallerFailure(
                         android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED));
@@ -386,63 +377,6 @@ public final class AutoUpdateBaseFeedTest {
         }
     }
 
-    @Test public void stagedUpdateFallbackUriOnlyExposesTheAppPrivatePackage() throws Exception {
-        java.io.File root = new java.io.File(context.getNoBackupFilesDir(),
-                "autoupdate/" + AppIdentity.APP_ID);
-        assertTrue("Could not create the app-private update staging directory.", root.mkdirs() || root.isDirectory());
-        java.io.File staged = new java.io.File(root, "update-987654321.apk");
-        byte[] marker = new byte[]{0x4d, 0x41, 0x2d, 0x55, 0x50, 0x44, 0x41, 0x54, 0x45};
-        try {
-            try (java.io.FileOutputStream output = new java.io.FileOutputStream(staged)) {
-                output.write(marker);
-            }
-            android.content.Intent fallback = AutoUpdateModule.createFallbackInstallIntent(context, null, staged);
-            assertEquals(android.content.Intent.ACTION_INSTALL_PACKAGE, fallback.getAction());
-            assertEquals("application/vnd.android.package-archive", fallback.getType());
-            assertTrue((fallback.getFlags() & android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
-            assertTrue((fallback.getFlags() & android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
-            assertNotNull("Android installer handoff must carry the staged file URI.", fallback.getData());
-            assertEquals(context.getPackageName() + StagedUpdateProvider.AUTHORITY_SUFFIX,
-                    fallback.getData().getAuthority());
-            assertNotNull("The URI must also be attached as ClipData for Android installer compatibility.",
-                    fallback.getClipData());
-            assertEquals(fallback.getData(), fallback.getClipData().getItemAt(0).getUri());
-            android.content.pm.ResolveInfo installer = context.getPackageManager().resolveActivity(
-                    fallback, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
-            assertNotNull("Android must provide a package installer for the verified staged update handoff.", installer);
-
-            android.content.pm.ProviderInfo provider = context.getPackageManager().resolveContentProvider(
-                    context.getPackageName() + StagedUpdateProvider.AUTHORITY_SUFFIX,
-                    android.content.pm.PackageManager.GET_META_DATA);
-            assertNotNull("The staged update provider is not registered.", provider);
-            assertTrue("The provider must not be globally exported.", !provider.exported);
-            assertTrue("The Android installer should receive only a temporary URI grant.", provider.grantUriPermissions);
-
-            try (java.io.InputStream input = context.getContentResolver().openInputStream(fallback.getData())) {
-                assertNotNull("The staged APK URI could not be opened.", input);
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[32];
-                int count;
-                while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
-                assertTrue("The installer URI did not return the staged update bytes.",
-                        java.util.Arrays.equals(marker, bytes.toByteArray()));
-            }
-            java.io.File outside = new java.io.File(context.getCacheDir(), "not-a-staged-update.apk");
-            try (java.io.FileOutputStream output = new java.io.FileOutputStream(outside)) { output.write(marker); }
-            boolean rejected = false;
-            try {
-                AutoUpdateModule.createFallbackInstallIntent(context, null, outside);
-            } catch (java.io.IOException expected) {
-                rejected = true;
-            } finally {
-                outside.delete();
-            }
-            assertTrue("The fallback must reject arbitrary files outside the update staging directory.", rejected);
-        } finally {
-            staged.delete();
-        }
-    }
-
     @Test public void appDeclaresAndroidSilentSelfUpdateCapability() {
         assertEquals("MA must request Android's self-update permission.",
                 android.content.pm.PackageManager.PERMISSION_GRANTED,
@@ -461,6 +395,12 @@ public final class AutoUpdateBaseFeedTest {
             }
             assertTrue("MA must declare REQUEST_INSTALL_PACKAGES before it can reach Android's install flow.",
                     canRequestInstall);
+            android.content.Intent permissionSettings = AutoUpdateModule.createInstallPermissionSettingsIntent(context);
+            assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    permissionSettings.getAction());
+            assertEquals("package:" + context.getPackageName(), permissionSettings.getDataString());
+            assertFalse("Permission setup must open Android settings, never the package installer.",
+                    android.content.Intent.ACTION_INSTALL_PACKAGE.equals(permissionSettings.getAction()));
         } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
             throw new AssertionError("MA package permissions could not be read.", missing);
         }

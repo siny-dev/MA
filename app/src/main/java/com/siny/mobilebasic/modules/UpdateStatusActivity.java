@@ -73,10 +73,6 @@ public final class UpdateStatusActivity extends Activity {
         return AutoUpdateModule.pendingUpdateAlreadyInstalled(installedVersionCode, pendingVersionCode);
     }
 
-    static boolean shouldOpenFallbackInstaller(int status, boolean fallbackAlreadyAttempted) {
-        return false;
-    }
-
     static boolean isTerminalInstallerFailure(int status) {
         return status == PackageInstaller.STATUS_FAILURE_ABORTED
                 || status == PackageInstaller.STATUS_FAILURE_BLOCKED

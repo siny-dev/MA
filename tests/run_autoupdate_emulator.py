@@ -13,7 +13,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,8 +26,8 @@ APP_ID = "ma-3c44c3e1b8"
 BASE_VERSION = "1.0.040"
 BASE_CODE = 1027
 # This is the current checkout built with historical version metadata; it is not the archived 1.0.040 release APK.
-NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.049")
-NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1036"))
+NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.060")
+NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1071"))
 FORCED_OLD_VERSION = "1.0.001"
 FORCED_INSTALL_CODE = 1028
 PORT = 18766
@@ -134,37 +133,6 @@ def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
         raise RuntimeError(f"{label} failed its release APK launch smoke check; details: {failure}")
 
 
-def approve_installer_dialog(adb_command: list[str], temp: Path) -> bool:
-    device_xml = "/sdcard/ma-update-window.xml"
-    dumped = subprocess.run(adb_command + ["shell", "uiautomator", "dump", device_xml], check=False,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            timeout=12)
-    if dumped.returncode != 0:
-        return False
-    local_xml = temp / "installer-window.xml"
-    pulled = subprocess.run(adb_command + ["pull", device_xml, str(local_xml)], check=False,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            timeout=12)
-    if pulled.returncode != 0 or not local_xml.is_file():
-        return False
-    try:
-        root = ET.parse(local_xml).getroot()
-    except ET.ParseError:
-        return False
-    accepted = {"install", "update", "설치", "업데이트"}
-    for node in root.iter("node"):
-        label = (node.attrib.get("text", "") or node.attrib.get("content-desc", "")).strip().casefold()
-        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
-        if label in accepted and node.attrib.get("clickable") == "true" and bounds:
-            x1, y1, x2, y2 = (int(value) for value in bounds.groups())
-            tapped = subprocess.run(adb_command + ["shell", "input", "tap", str((x1 + x2) // 2),
-                                                   str((y1 + y2) // 2)], check=False,
-                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                    timeout=8)
-            return tapped.returncode == 0
-    return False
-
-
 def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                                     base_env: dict[str, str]) -> None:
     # Reset only the disposable AVD to the known older package before the test.
@@ -257,15 +225,17 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("Android did not launch the installed MA app after staging its update:\n"
                            + launch_diagnostics)
 
-    deadline = time.monotonic() + 150
-    last_approval = 0.0
+    deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         current = installed_version_code(adb_command())
         if current == NEXT_CODE:
             break
-        if time.monotonic() - last_approval >= 2.0:
-            approve_installer_dialog(adb_command(), temp)
-            last_approval = time.monotonic()
+        activities = subprocess.run(adb_command("shell", "dumpsys", "activity", "activities"),
+                                    check=False, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=12).stdout
+        if re.search(r"(?:topResumedActivity|mResumedActivity).*?(?:packageinstaller|permissioncontroller)",
+                     activities, re.IGNORECASE):
+            raise RuntimeError("Android opened its package-installer UI. The silent-update gate never approves or taps it.")
         time.sleep(1.0)
     else:
         packages = subprocess.run(adb_command("shell", "pm", "list", "packages"), check=False,
@@ -282,13 +252,6 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                                         encoding="utf-8", errors="replace").stdout[-10000:]
         appops_state = subprocess.run(adb_command("shell", "appops", "get", PACKAGE), check=False,
                                       capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
-        device_xml = "/sdcard/ma-update-window.xml"
-        subprocess.run(adb_command("shell", "uiautomator", "dump", device_xml), check=False,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12)
-        local_xml = temp / "installer-window-final.xml"
-        subprocess.run(adb_command("pull", device_xml, str(local_xml)), check=False,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12)
-        ui_state = local_xml.read_text(encoding="utf-8", errors="replace")[-10000:] if local_xml.is_file() else "UI hierarchy unavailable."
         log = subprocess.run(adb_command("logcat", "-d"), check=False,
                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.splitlines()
         relevant = [line for line in log if any(tag in line for tag in
@@ -299,7 +262,7 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
             "MA did not reach the requested installed version; no staged/handoff status counts as success.\n"
             + "App ops:\n" + appops_state + "\nInstaller packages: "
             + ", ".join(installer_packages) + "\nInstaller state:\n" + installer_state
-            + "\nActivities:\n" + activity_state + "\nUI hierarchy:\n" + ui_state
+            + "\nActivities:\n" + activity_state
             + "\nRelevant logcat:\n" + diagnostics
         )
         diagnostic_path = ROOT / "app" / "build" / "outputs" / "avd-instrumentation" / "failure-diagnostics.txt"
@@ -593,7 +556,7 @@ def main() -> int:
             log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest"),
                                  check=True, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace").stdout
-            if "run finished: 12 tests, 0 failed, 0 ignored" not in log:
+            if "run finished: 11 tests, 0 failed, 0 ignored" not in log:
                 raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
             if "PackageInstaller state: needs-permission" not in log:
                 raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")

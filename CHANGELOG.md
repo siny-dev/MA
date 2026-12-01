@@ -1,3 +1,10 @@
+## 1.0.060 development (2026-12-01)
+
+- Keep Android's package installer screen out of the update flow. MA submits only the verified self-update session and never launches an APK-install intent or taps through system UI.
+- When Android's per-source install permission is missing, open MA's specific Android permission settings once; when the user returns after allowing it, resume the staged update automatically.
+- Request `USER_ACTION_NOT_REQUIRED` only when Android grants the declared silent self-update permission. The emulator release gate now fails if an installer UI appears and never approves it on the user's behalf.
+- Advance the build baseline to 1.0.060/versionCode 1071.
+
 ## 1.0.059 development (2026-12-01)
 
 - Manual latest-version check now downloads and applies an available update automatically without the in-app “update now?” dialog.
