@@ -4,9 +4,15 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 /** Portable, app-scoped text backup for MA settings. */
 public final class AppSettingsBackup {
@@ -28,6 +34,49 @@ public final class AppSettingsBackup {
         json.put("naver_client_id", checked(settings.naverClientId, "naver_client_id"));
         json.put("naver_client_secret", checked(settings.naverClientSecret, "naver_client_secret"));
         return json.toString(2) + "\n";
+    }
+
+    /** Writes an app-private, automatically named snapshot without opening a file picker. */
+    public static File saveAutomatically(File privateDirectory, String appId, Settings settings)
+            throws IOException, JSONException {
+        if (privateDirectory == null || settings == null) throw new IllegalArgumentException("Backup destination and settings are required.");
+        File target = automaticFile(privateDirectory, appId);
+        if (!privateDirectory.isDirectory() && !privateDirectory.mkdirs()) {
+            throw new IOException("Could not create the private settings directory.");
+        }
+        File temporary = new File(privateDirectory, target.getName() + ".tmp");
+        byte[] data = encode(appId, settings).getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream output = new FileOutputStream(temporary)) {
+            output.write(data);
+            output.flush();
+            output.getFD().sync();
+        }
+        try {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
+
+    /** Reads the current app's automatic snapshot, or returns null if none exists yet. */
+    public static Settings loadAutomatically(File privateDirectory, String expectedAppId)
+            throws IOException, JSONException {
+        if (privateDirectory == null) throw new IllegalArgumentException("Settings directory is required.");
+        File source = automaticFile(privateDirectory, expectedAppId);
+        if (!source.isFile()) return null;
+        try (InputStream input = new FileInputStream(source)) {
+            return decode(input, expectedAppId);
+        }
+    }
+
+    public static File automaticFile(File privateDirectory, String appId) throws JSONException {
+        if (privateDirectory == null) throw new IllegalArgumentException("Settings directory is required.");
+        if (appId == null || !appId.matches("[a-z0-9][a-z0-9._-]{0,62}")) {
+            throw new JSONException("Invalid app_id value.");
+        }
+        return new File(privateDirectory, appId + "-settings.json");
     }
 
     public static Settings decode(InputStream input, String expectedAppId)

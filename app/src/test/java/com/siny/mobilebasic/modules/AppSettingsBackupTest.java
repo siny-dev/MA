@@ -3,10 +3,12 @@ package com.siny.mobilebasic.modules;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.fail;
 
 public class AppSettingsBackupTest {
@@ -45,6 +47,36 @@ public class AppSettingsBackupTest {
         } catch (IOException expected) {
             // expected
         }
+    }
+
+    @Test public void automaticSaveUsesGeneratedNameAndLoadsTheLatestSettings() throws Exception {
+        File directory = java.nio.file.Files.createTempDirectory("ma-settings").toFile();
+        AppSettingsBackup.Settings first = new AppSettingsBackup.Settings(
+                "siny-dev/autosync-ma", "main", "first-token", "https://example.test/old.json",
+                "first-gemini", "first-naver-id", "first-naver-secret");
+        File saved = AppSettingsBackup.saveAutomatically(directory, "ma-test", first);
+
+        assertEquals("ma-test-settings.json", saved.getName());
+        AppSettingsBackup.Settings loaded = AppSettingsBackup.loadAutomatically(directory, "ma-test");
+        assertNotNull(loaded);
+        assertEquals(first.githubToken, loaded.githubToken);
+        assertEquals(first.geminiApiKey, loaded.geminiApiKey);
+        assertEquals(first.naverClientId, loaded.naverClientId);
+        assertEquals(first.naverClientSecret, loaded.naverClientSecret);
+
+        AppSettingsBackup.Settings second = new AppSettingsBackup.Settings(
+                "siny-dev/autosync-ma", "main", "second-token", "https://example.test/new.json",
+                "second-gemini", "second-naver-id", "second-naver-secret");
+        AppSettingsBackup.saveAutomatically(directory, "ma-test", second);
+        loaded = AppSettingsBackup.loadAutomatically(directory, "ma-test");
+        assertEquals(second.githubToken, loaded.githubToken);
+        assertEquals(second.updateManifestUrl, loaded.updateManifestUrl);
+        assertEquals(second.geminiApiKey, loaded.geminiApiKey);
+    }
+
+    @Test public void automaticLoadReturnsNullUntilSettingsHaveBeenSaved() throws Exception {
+        File directory = java.nio.file.Files.createTempDirectory("ma-settings-empty").toFile();
+        assertEquals(null, AppSettingsBackup.loadAutomatically(directory, "ma-test"));
     }
 
     private static ByteArrayInputStream input(String value) {

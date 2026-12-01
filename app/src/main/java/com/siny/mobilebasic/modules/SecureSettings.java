@@ -24,6 +24,7 @@ public final class SecureSettings {
     private static final String PREFS = "mobile_basic_settings";
     private static final String KEY_ALIAS_PREFIX = "com.siny.mobilebasic.token.";
     private static final String REPOSITORY = "autosync_repository";
+    private static final String SETTINGS_SAVED = "settings_saved";
     private static final String GITHUB_TOKEN = "autosync_github_token_gcm";
     private static final String LEGACY_TOKEN = "autosync_token_gcm";
     private static final String UPDATE_URL = "autoupdate_manifest_url";
@@ -118,12 +119,25 @@ public final class SecureSettings {
                 updateManifestUrl(), geminiApiKey(), naverApiKeyId(), naverApiKey());
     }
 
+    /** True when this install already has settings, including settings written by older MA builds. */
+    public boolean hasSavedUserSettings() {
+        return prefs.getBoolean(SETTINGS_SAVED, false)
+                || prefs.contains(REPOSITORY) || prefs.contains(GITHUB_TOKEN)
+                || prefs.contains(LEGACY_TOKEN) || prefs.contains(ENCRYPTED_TOKEN)
+                || prefs.contains(UPDATE_URL) || prefs.contains(CLOVA_STUDIO_KEY)
+                || prefs.contains(NAVER_API_KEY_ID) || prefs.contains(NAVER_API_KEY)
+                || prefs.contains("autosync_repository_branch");
+    }
+
     /** Imports a portable backup while keeping credentials encrypted in app storage. */
     public void restoreSettings(AppSettingsBackup.Settings backup) {
         if (backup == null) throw new IllegalArgumentException("Settings backup is required.");
         save(backup.repository, backup.githubToken, backup.updateManifestUrl);
-        prefs.edit().putString("autosync_repository_branch",
-                backup.branch == null ? "" : backup.branch.trim()).apply();
+        if (!prefs.edit().putString("autosync_repository_branch",
+                backup.branch == null ? "" : backup.branch.trim())
+                .putBoolean(SETTINGS_SAVED, true).commit()) {
+            throw new IllegalStateException("Could not persist the imported settings.");
+        }
         saveAssistant(backup.geminiApiKey, backup.naverClientId, backup.naverClientSecret);
     }
 
@@ -137,10 +151,11 @@ public final class SecureSettings {
 
     public void save(String repository, String token, String updateManifestUrl) {
         String encrypted = token == null || token.isEmpty() ? "" : encrypt(token);
-        prefs.edit().putString(REPOSITORY, repository == null ? "" : repository.trim())
+        boolean persisted = prefs.edit().putString(REPOSITORY, repository == null ? "" : repository.trim())
                 .putString(GITHUB_TOKEN, encrypted)
                 .putString(UPDATE_URL, updateManifestUrl == null ? "" : updateManifestUrl.trim())
-                .apply();
+                .putBoolean(SETTINGS_SAVED, true).commit();
+        if (!persisted) throw new IllegalStateException("Could not persist MA settings.");
     }
 
     /** Stores MA service credentials encrypted with the app's Android Keystore key. */
@@ -148,10 +163,11 @@ public final class SecureSettings {
         String gemini = encryptSetting(geminiApiKey);
         String naverId = encryptSetting(naverApiKeyId);
         String naver = encryptSetting(naverApiKey);
-        prefs.edit().putString(CLOVA_STUDIO_KEY, gemini)
+        boolean persisted = prefs.edit().putString(CLOVA_STUDIO_KEY, gemini)
                 .putString(NAVER_API_KEY_ID, naverId)
                 .putString(NAVER_API_KEY, naver)
-                .apply();
+                .putBoolean(SETTINGS_SAVED, true).commit();
+        if (!persisted) throw new IllegalStateException("Could not persist MA API settings.");
     }
 
     private String encryptSetting(String value) {

@@ -1,3 +1,11 @@
+## 1.0.058 development (2026-12-01)
+
+- Settings now save an automatically named, app-private `ma-3c44c3e1b8-settings.json` snapshot whenever MA settings are saved; no Android filename picker is shown.
+- Added a direct restore action for that snapshot and kept importing a separately selected MA JSON backup. Imported values are committed to encrypted app settings, mirrored to the automatic snapshot, and reflected after the settings screen reopens.
+- Restore the automatic snapshot on startup only when existing and legacy app settings are absent; keep Android cloud backup disabled for the credential-bearing local file.
+- Show whether an API key/token is already saved without exposing it or making blank fields look like lost settings.
+- Bump the release build baseline to 1.0.058/versionCode 1062, above the active rollback install codes.
+
 ## 1.0.057 development (2026-12-01)
 
 - Persist the verified pending-update path and recovery metadata synchronously before handing the install to Android, so a process restart cannot lose the update that was just downloaded.
