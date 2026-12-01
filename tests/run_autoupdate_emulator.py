@@ -99,6 +99,36 @@ def assert_installed_version(adb_command, version: str, code: int) -> None:
         raise RuntimeError(f"AVD installed package is not the expected {version} ({code}).")
 
 
+def wait_for_release_update(adb_command, version: str, code: int, timeout_seconds: int = 180) -> None:
+    """Require the exact stable release binary to self-update from the public feed."""
+    deadline = time.monotonic() + timeout_seconds
+    last_package_state = ""
+    while time.monotonic() < deadline:
+        last_package_state = subprocess.run(
+            adb_command("shell", "dumpsys", "package", PACKAGE), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout
+        actual_code = re.search(r"\bversionCode=(\d+)\b", last_package_state)
+        actual_name = re.search(r"\bversionName=([^\s]+)", last_package_state)
+        if (actual_code and int(actual_code.group(1)) == code
+                and actual_name and actual_name.group(1) == version):
+            return
+        activities = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        if re.search(r"(?:topResumedActivity|mResumedActivity).*?(?:packageinstaller|permissioncontroller)",
+                     activities, re.IGNORECASE):
+            raise RuntimeError(
+                "The stable release opened Android's installer UI instead of silently applying its update."
+            )
+        time.sleep(1.0)
+    raise RuntimeError(
+        f"The stable release did not silently self-update to {version} ({code}) from the public feed. "
+        f"Installed package state:\n{last_package_state[-10000:]}"
+    )
+
+
 def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
     """Smoke-launch a release-signed APK and reject immediate process crashes."""
     run(adb_command("logcat", "-c"))
@@ -508,7 +538,7 @@ def main() -> int:
             run(adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}"))
             if release_baseline and release_candidate:
                 # Exercise the exact previous stable binary -> exact signed
-                # candidate transition before testing the current source updater.
+                # candidate using the real public feed and Android's installer.
                 install_baseline = subprocess.run(adb("install", str(release_baseline)), check=True,
                                                    capture_output=True, text=True, encoding="utf-8", errors="replace")
                 if "Success" not in install_baseline.stdout:
@@ -522,17 +552,11 @@ def main() -> int:
                 # helper is only trying to smoke-launch the package.
                 run(adb("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
                 assert_release_app_launches(adb, "stable-baseline", temp)
-                run(adb("shell", "am", "force-stop", PACKAGE), check=False)
-                install_candidate = subprocess.run(adb("install", "-r", str(release_candidate)), check=True,
-                                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
-                if "Success" not in install_candidate.stdout:
-                    raise RuntimeError("Android rejected the signed candidate over the exact stable release APK: "
-                                       + install_candidate.stdout + install_candidate.stderr)
-                assert_installed_version(
+                wait_for_release_update(
                     adb, os.environ["MA_AUTOUPDATE_EXPECTED_VERSION"],
                     int(os.environ["MA_AUTOUPDATE_EXPECTED_VERSION_CODE"]),
                 )
-                assert_release_app_launches(adb, "signed-candidate", temp)
+                assert_release_app_launches(adb, "auto-updated-signed-candidate", temp)
                 run(adb("shell", "am", "force-stop", PACKAGE), check=False)
                 removed = subprocess.run(adb("uninstall", PACKAGE), check=True, capture_output=True,
                                          text=True, encoding="utf-8", errors="replace")
