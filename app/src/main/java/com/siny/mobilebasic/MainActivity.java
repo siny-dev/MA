@@ -420,7 +420,8 @@ public final class MainActivity extends Activity {
                     + settings.pendingUpdateAwaitingPermission());
             syncMandatoryUpdateGate();
             if (userRequested && !settings.pendingUpdateMandatory()) {
-                confirmUpdate(settings.pendingUpdateVersionName(), settings.pendingUpdateVersionCode());
+                settings.resetPendingUpdateInstallRetryBudget();
+                applyUpdate();
                 return;
             }
             if (userRequested) settings.resetPendingUpdateInstallRetryBudget();
@@ -451,7 +452,7 @@ public final class MainActivity extends Activity {
                 AutoUpdateModule.Result result = null;
                 String failure = null;
                 try {
-                    result = userRequested ? autoupdate.checkAvailableVersion() : autoupdate.checkAndDownload();
+                    result = autoupdate.checkAndDownload();
                     if (isDebugBuild() && result != null) android.util.Log.i("AutoUpdateDiag", "feed check result="
                             + result.status + " · versionCode=" + result.versionCode);
                 } catch (RuntimeException e) {
@@ -466,10 +467,6 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     if (error != null) showUpdate(error);
                     else if (completed != null) {
-                        if ("update-available".equals(completed.status)) {
-                            confirmUpdate(completed.versionName, completed.versionCode);
-                            return;
-                        }
                         String candidate = completed.versionCode > 0
                                 ? " · 새 버전 " + (completed.versionName.isEmpty() ? "확인됨" : completed.versionName)
                                   + " (" + completed.versionCode + ")" : "";
@@ -492,27 +489,9 @@ public final class MainActivity extends Activity {
                 + " · versionCode=" + result.versionCode + " · pendingPathPresent="
                 + !settings.pendingUpdatePath().isEmpty());
         showUpdate("install-started".equals(result.status)
-                ? "MA " + settings.pendingUpdateVersionName() + " 업데이트 설치를 시작했습니다."
+                ? "MA " + settings.pendingUpdateVersionName() + " 자동 업데이트를 적용하고 있습니다."
                 : "AutoUpdate · " + result.message);
         syncMandatoryUpdateGate();
-        if ("needs-permission".equals(result.status)) {
-            Toast.makeText(this, "설치 권한을 허용한 뒤 다시 업데이트를 확인하세요.", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void confirmUpdate(String versionName, long versionCode) {
-        String version = versionName == null || versionName.isEmpty() ? "새 버전" : "MA " + versionName;
-        if (versionCode > 0) version += " (" + versionCode + ")";
-        final String updateVersion = version;
-        new AlertDialog.Builder(this)
-                .setTitle("업데이트")
-                .setMessage(updateVersion + "이 있습니다. 지금 업데이트할까요?")
-                .setNegativeButton("취소", (dialog, which) -> showUpdate("업데이트를 취소했습니다."))
-                .setPositiveButton("확인", (dialog, which) -> {
-                    showUpdate(updateVersion + " 업데이트를 준비합니다.");
-                    runUpdateCheck();
-                })
-                .show();
     }
 
     private void syncMandatoryUpdateGate() {

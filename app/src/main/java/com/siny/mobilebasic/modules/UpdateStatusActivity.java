@@ -9,7 +9,6 @@ import android.widget.Toast;
 
 import com.siny.mobilebasic.AppIdentity;
 
-import java.io.File;
 
 /** Receives PackageInstaller callbacks and records recoverable outcomes for bounded retry. */
 public final class UpdateStatusActivity extends Activity {
@@ -40,16 +39,9 @@ public final class UpdateStatusActivity extends Activity {
             return;
         }
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirmation;
-            if (Build.VERSION.SDK_INT >= 33) confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
-            else confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirmation != null) {
-                confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(confirmation);
-            } else {
-                settings.markPendingUpdateInstallFailure(false);
-                Toast.makeText(this, "Android 설치 확인 화면을 열지 못했습니다. 다시 시도할 수 있습니다.", Toast.LENGTH_LONG).show();
-            }
+            settings.markPendingUpdateInstallFailure(false);
+            Toast.makeText(this, "Android가 자동 업데이트를 허용하지 않아 적용이 대기 중입니다. 설치 화면은 열지 않았습니다.",
+                    Toast.LENGTH_LONG).show();
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
             long installedVersion = installedVersionCode();
             if (shouldClearAfterVerifiedInstall(installedVersion, settings.pendingUpdateVersionCode())) {
@@ -63,26 +55,11 @@ public final class UpdateStatusActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             }
         } else {
-            String stagedPath = settings.pendingUpdatePath();
-            if (shouldOpenFallbackInstaller(status, settings.pendingUpdateFallbackAttempted())
-                    && !stagedPath.isEmpty()) {
-                settings.markPendingUpdateFallbackAttempted();
-                try {
-                    Intent fallback = AutoUpdateModule.createFallbackInstallIntent(this, this, new File(stagedPath));
-                    startActivity(fallback);
-                    Toast.makeText(this, "Android 설치 화면을 다시 열었습니다.", Toast.LENGTH_LONG).show();
-                    finish();
-                    return;
-                } catch (Exception fallbackFailure) {
-                    android.util.Log.e("AutoUpdateInstall", "System installer fallback after callback failure was unavailable",
-                            fallbackFailure);
-                }
-            }
             boolean terminal = isTerminalInstallerFailure(status);
             settings.markPendingUpdateInstallFailure(terminal);
             Toast.makeText(this, terminal
-                    ? "Android가 업데이트를 중단했습니다. 설정을 확인한 뒤 최신 버전 확인을 눌러 다시 시도하세요."
-                    : "Android가 업데이트를 적용하지 않았습니다. 잠시 후 자동으로 다시 시도합니다.",
+                    ? "Android가 자동 업데이트를 중단했습니다. 설치 화면은 열지 않았습니다."
+                    : "Android가 자동 업데이트를 적용하지 않았습니다. 잠시 후 자동으로 다시 시도합니다.",
                     Toast.LENGTH_LONG).show();
         }
         finish();
@@ -97,7 +74,7 @@ public final class UpdateStatusActivity extends Activity {
     }
 
     static boolean shouldOpenFallbackInstaller(int status, boolean fallbackAlreadyAttempted) {
-        return status == PackageInstaller.STATUS_FAILURE && !fallbackAlreadyAttempted;
+        return false;
     }
 
     static boolean isTerminalInstallerFailure(int status) {

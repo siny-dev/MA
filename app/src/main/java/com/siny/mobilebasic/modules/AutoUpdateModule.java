@@ -9,7 +9,6 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
-import android.provider.Settings;
 
 import com.siny.mobilebasic.AppIdentity;
 
@@ -324,11 +323,7 @@ public final class AutoUpdateModule {
             if(!allowedRoot.equals(apk.getParentFile())||!apk.isFile()||apk.length()<=0||apk.length()>MAX_APK_BYTES)throw new IOException("Verified update package is unavailable");
             if(Build.VERSION.SDK_INT>=26&&!context.getPackageManager().canRequestPackageInstalls()){
                 settings.markPendingUpdateAwaitingPermission();
-                if(activity!=null){
-                    Intent permission=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.getPackageName()));
-                    activity.startActivity(permission);
-                }
-                return new Result("needs-permission","이 앱의 업데이트 설치 허용이 필요합니다.",settings.pendingUpdateVersionCode());
+                return new Result("needs-permission","Android가 자동 업데이트 설치 권한을 허용하지 않아 적용을 대기합니다.",settings.pendingUpdateVersionCode());
             }
             PackageInstaller installer=context.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -353,9 +348,11 @@ public final class AutoUpdateModule {
                 if(sessionId>=0){
                     try{installer.abandonSession(sessionId);}catch(Exception abandonFailure){installFailure.addSuppressed(abandonFailure);}
                 }
-                return openSystemInstallerFallback(activity, apk, installFailure);
+                android.util.Log.e("AutoUpdateInstall", "Silent package install session failed; no installer UI will be opened", installFailure);
+                settings.markPendingUpdateInstallFailure(false);
+                return new Result("error","Android가 자동 업데이트를 적용하지 못했습니다. 설치 화면은 열지 않았습니다.",settings.pendingUpdateVersionCode());
             }
-            return new Result("install-started","Android 설치 화면에서 업데이트를 확인하세요.",settings.pendingUpdateVersionCode());
+            return new Result("install-started","Android에 자동 업데이트 적용을 요청했습니다.",settings.pendingUpdateVersionCode());
         }catch(Exception e){
             android.util.Log.e("AutoUpdateInstall", "PackageInstaller rejected staged update", e);
             String message=e instanceof SecurityException
@@ -371,9 +368,7 @@ public final class AutoUpdateModule {
 
     static int userActionRequirement(int sdkInt, boolean hasUpdateWithoutUserActionPermission) {
         if (sdkInt < 31) return -1;
-        return hasUpdateWithoutUserActionPermission
-                ? PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
-                : PackageInstaller.SessionParams.USER_ACTION_REQUIRED;
+        return PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED;
     }
 
     private static void configureUserActionRequirement(PackageInstaller.SessionParams params, Context context) {
@@ -383,10 +378,9 @@ public final class AutoUpdateModule {
         try {
             params.setRequireUserAction(requirement);
         } catch (SecurityException denied) {
-            // Android decides whether this app is eligible for a no-confirmation update.
-            // A permission or platform-policy denial must degrade to the normal installer flow,
-            // not be misreported as a corrupt APK or stop the update before creating a session.
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+            // Do not downgrade to an interactive installer path. Android will return a status
+            // callback if this device does not permit a silent self-update.
+            throw denied;
         }
     }
 
@@ -399,26 +393,6 @@ public final class AutoUpdateModule {
         intent.setClipData(android.content.ClipData.newUri(context.getContentResolver(), "Verified app update", uri));
         if (activity == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return intent;
-    }
-
-    private Result openSystemInstallerFallback(Activity activity, File apk, Exception sessionFailure) {
-        try {
-            Intent fallback = createFallbackInstallIntent(context, activity, apk);
-            if (!settings.pendingUpdateInstallAttempted()) settings.markPendingUpdateInstallAttempted();
-            settings.markPendingUpdateFallbackAttempted();
-            if (activity != null) activity.startActivity(fallback);
-            else context.startActivity(fallback);
-            android.util.Log.w("AutoUpdateInstall", "Opened Android installer fallback for the verified staged update",
-                    sessionFailure);
-            return new Result("install-started",
-                    "기본 설치 경로를 다시 열었습니다. Android 설치 화면에서 업데이트를 확인하세요.",
-                    settings.pendingUpdateVersionCode());
-        } catch (Exception fallbackFailure) {
-            sessionFailure.addSuppressed(fallbackFailure);
-            android.util.Log.e("AutoUpdateInstall", "Both Android update-install paths failed", sessionFailure);
-            return new Result("error", "Android 설치 화면을 열지 못했습니다. 확인된 업데이트 파일은 보관했습니다.",
-                    settings.pendingUpdateVersionCode());
-        }
     }
 
     static final int MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS = 3;

@@ -334,13 +334,13 @@ public final class AutoUpdateBaseFeedTest {
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1036, 1036));
         assertTrue("A version newer than the pending one also confirms installation.",
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1037, 1036));
-        assertFalse("A generic install failure gets one staged-file fallback.",
+        assertFalse("A generic install failure must never open a visible installer.",
                 UpdateStatusActivity.shouldOpenFallbackInstaller(
                         android.content.pm.PackageInstaller.STATUS_FAILURE, true));
-        assertTrue("A generic install failure should use the system-installer fallback once.",
+        assertFalse("A generic install failure must not use the system-installer fallback.",
                 UpdateStatusActivity.shouldOpenFallbackInstaller(
                         android.content.pm.PackageInstaller.STATUS_FAILURE, false));
-        assertFalse("User cancellation is terminal and must not reopen the installer automatically.",
+        assertFalse("User cancellation must not reopen the installer automatically.",
                 UpdateStatusActivity.shouldOpenFallbackInstaller(
                         android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED, false));
         assertTrue("User cancellation must remain distinguishable from a transient installer error.",

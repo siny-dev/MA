@@ -1,4 +1,10 @@
-## 1.0.058 development (2026-12-01)
+## 1.0.059 development (2026-12-01)
+
+- Manual latest-version check now downloads and applies an available update automatically without the in-app “update now?” dialog.
+- Automatic updates request Android's silent self-update path and no longer open the Android installer, unknown-app-sources settings, or a fallback installer screen. If Android denies silent install, MA keeps the verified package and reports the blocked status in-app.
+- Advance the release build baseline to 1.0.059/versionCode 1070, above active rollback install codes.
+
+## 1.0.058 released (2026-12-01)
 
 - Settings now save an automatically named, app-private `ma-3c44c3e1b8-settings.json` snapshot whenever MA settings are saved; no Android filename picker is shown.
 - Added a direct restore action for that snapshot and kept importing a separately selected MA JSON backup. Imported values are committed to encrypted app settings, mirrored to the automatic snapshot, and reflected after the settings screen reopens.
