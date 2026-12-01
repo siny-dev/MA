@@ -126,6 +126,15 @@ public final class MainActivity extends Activity {
     private boolean installPermissionSettingsOpened;
     private volatile String destinationRequest = "";
     private final Runnable maxRecordingTime = this::finishVoiceInput;
+    private final Runnable voiceLevelTick = new Runnable() {
+        @Override public void run() {
+            if (!recording.get()) return;
+            showConversation(recorder.hasCapturedSignal()
+                    ? "음성이 들어오고 있어요. 다 말씀하신 뒤 손을 떼세요."
+                    : "듣고 있어요. 마이크를 누른 채 가까이 말씀해 주세요.");
+            handler.postDelayed(this, 160L);
+        }
+    };
 
     private final Runnable syncTick = new Runnable() {
         @Override public void run() {
@@ -666,11 +675,15 @@ public final class MainActivity extends Activity {
             activeDialogueInputGeneration = dialogueInputGeneration.incrementAndGet();
             recording.set(true);
             microphoneButton.setText("듣는 중…");
-            showConversation("말씀하시는 동안만 듣습니다. 다 말한 뒤 손을 떼세요.");
+            showConversation("듣고 있어요. 마이크를 누른 채 가까이 말씀해 주세요.");
+            handler.removeCallbacks(voiceLevelTick);
+            handler.postDelayed(voiceLevelTick, 160L);
             handler.removeCallbacks(maxRecordingTime);
             handler.postDelayed(maxRecordingTime, PcmAudioRecorder.MAX_SECONDS * 1000L);
         } catch (Exception e) {
             recording.set(false);
+            handler.removeCallbacks(voiceLevelTick);
+            recorder.cancel();
             String message = e.getMessage() == null ? "마이크를 시작하지 못했습니다." : e.getMessage();
             showConversation(message);
             speak(message);
@@ -684,10 +697,17 @@ public final class MainActivity extends Activity {
             return;
         }
         handler.removeCallbacks(maxRecordingTime);
+        handler.removeCallbacks(voiceLevelTick);
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("말씀을 이해하고 있어요.");
         recorder.stopCapture();
         long inputGeneration = activeDialogueInputGeneration;
+        AtomicBoolean waitingForAssistant = new AtomicBoolean(true);
+        Runnable assistantWaitNotice = () -> {
+            if (waitingForAssistant.get() && isCurrentDialogueInput(inputGeneration))
+                showConversation("음성은 들어왔어요. AI가 답을 준비하고 있어요.");
+        };
+        handler.postDelayed(assistantWaitNotice, 8000L);
         String previousRequest = destinationRequest;
         PlaceCandidate pendingCandidate = conversation.state() == DestinationConversation.State.AWAITING_CONFIRMATION
                 ? conversation.candidate() : null;
@@ -696,6 +716,9 @@ public final class MainActivity extends Activity {
             assistantWorker.execute(() -> {
                 try {
                     byte[] wav = recorder.stopAndGetWav();
+                    if (!recorder.hasCapturedSignal())
+                        throw new java.io.IOException("마이크에서 음성이 녹음되지 않았어요. 권한과 휴대폰 마이크 상태를 확인한 뒤 다시 눌러 주세요.");
+                    postConversation("음성을 받았어요. AI에게 전달하고 있어요.");
                     GeminiAssistantClient.VoiceUnderstanding turn = new GeminiAssistantClient(
                             settings.geminiApiKey()).understandAudio(previousRequest, pendingCandidate, wav, priorTurns);
                     if (isCurrentDialogueInput(inputGeneration))
@@ -706,10 +729,14 @@ public final class MainActivity extends Activity {
                     postConversation(message);
                     speak(message);
                 } finally {
+                    waitingForAssistant.set(false);
+                    handler.removeCallbacks(assistantWaitNotice);
                     finishingRecording.set(false);
                 }
             });
         } catch (RejectedExecutionException e) {
+            waitingForAssistant.set(false);
+            handler.removeCallbacks(assistantWaitNotice);
             finishingRecording.set(false);
             recorder.cancel();
             sayAndShow("음성을 처리할 수 없습니다. 다시 시도해 주세요.");
@@ -720,6 +747,7 @@ public final class MainActivity extends Activity {
         if (!recording.compareAndSet(true, false)) return;
         finishingRecording.set(true);
         handler.removeCallbacks(maxRecordingTime);
+        handler.removeCallbacks(voiceLevelTick);
         recorder.stopCapture();
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("음성 입력을 취소했어요.");
@@ -1050,8 +1078,16 @@ public final class MainActivity extends Activity {
     }
 
     private String messageForAssistantError(Exception error) {
+        Throwable cause = error;
+        while (cause != null) {
+            if (cause instanceof java.net.SocketTimeoutException)
+                return "AI 응답이 늦어졌어요. 인터넷 연결을 확인한 뒤 다시 말씀해 주세요.";
+            if (cause instanceof java.net.UnknownHostException || cause instanceof java.net.ConnectException)
+                return "인터넷 연결이 끊겼어요. 연결을 확인한 뒤 다시 말씀해 주세요.";
+            cause = cause.getCause();
+        }
         String message = error.getMessage();
-        if (message == null || message.trim().isEmpty()) return "NAVER AI 연결을 확인하고 다시 말씀해 주세요.";
+        if (message == null || message.trim().isEmpty()) return "AI 연결이 잠시 끊겼어요. 다시 말씀해 주세요.";
         return message;
     }
 

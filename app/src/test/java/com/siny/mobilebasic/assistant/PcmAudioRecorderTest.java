@@ -1,0 +1,100 @@
+package com.siny.mobilebasic.assistant;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class PcmAudioRecorderTest {
+    @Test public void failedHardwareStartIsReleasedAndTheNextPressCanRecord() throws Exception {
+        AtomicInteger creates = new AtomicInteger();
+        FakeCaptureDevice failed = new FakeCaptureDevice(new short[0], true);
+        FakeCaptureDevice working = new FakeCaptureDevice(speechSamples(), false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) {
+                return creates.getAndIncrement() == 0 ? failed : working;
+            }
+        });
+
+        IOException startup = assertThrows(IOException.class, recorder::start);
+        assertTrue(startup.getMessage().contains("마이크"));
+        assertTrue(failed.released);
+
+        recorder.start();
+        waitForSignal(recorder);
+        byte[] wav = recorder.stopAndGetWav();
+
+        assertEquals('R', wav[0]);
+        assertEquals('I', wav[1]);
+        assertTrue(wav.length > 44 + 8000);
+        assertTrue(recorder.hasCapturedSignal());
+        assertTrue(working.released);
+    }
+
+    @Test public void silenceIsReturnedAsSilenceAndCanBeRejectedBeforeSendingToGemini() throws Exception {
+        FakeCaptureDevice silent = new FakeCaptureDevice(new short[8192], false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) { return silent; }
+        });
+
+        recorder.start();
+        waitForSamples(silent);
+        byte[] wav = recorder.stopAndGetWav();
+
+        assertTrue(wav.length >= 44 + 8000);
+        assertFalse(recorder.hasCapturedSignal());
+    }
+
+    private static short[] speechSamples() {
+        short[] samples = new short[8192];
+        for (int i = 0; i < samples.length; i++) samples[i] = (short) ((i % 2 == 0) ? 700 : -700);
+        return samples;
+    }
+
+    private static void waitForSignal(PcmAudioRecorder recorder) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 1500L;
+        while (!recorder.hasCapturedSignal() && System.currentTimeMillis() < deadline) Thread.sleep(10L);
+        assertTrue("capture reader should receive non-silent samples", recorder.hasCapturedSignal());
+    }
+
+    private static void waitForSamples(FakeCaptureDevice capture) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 1500L;
+        while (!capture.deliveredSamples && System.currentTimeMillis() < deadline) Thread.sleep(10L);
+        assertTrue("capture reader should receive samples", capture.deliveredSamples);
+    }
+
+    private static final class FakeCaptureDevice implements PcmAudioRecorder.AudioCaptureDevice {
+        private final short[] samples;
+        private final boolean failStart;
+        private int offset;
+        volatile boolean released;
+        volatile boolean deliveredSamples;
+
+        FakeCaptureDevice(short[] samples, boolean failStart) {
+            this.samples = samples;
+            this.failStart = failStart;
+        }
+
+        @Override public boolean initialized() { return true; }
+        @Override public void start() {
+            if (failStart) throw new IllegalStateException("simulated AudioRecord.startRecording failure");
+        }
+        @Override public synchronized int read(short[] buffer, int bufferOffset, int count) {
+            if (offset >= samples.length) return 0;
+            int copied = Math.min(count, samples.length - offset);
+            System.arraycopy(samples, offset, buffer, bufferOffset, copied);
+            offset += copied;
+            deliveredSamples = true;
+            return copied;
+        }
+        @Override public void stop() { }
+        @Override public void release() { released = true; }
+    }
+}

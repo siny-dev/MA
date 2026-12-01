@@ -81,6 +81,8 @@ public final class GeminiAssistantContextTest {
         assertEquals("audio/wav", parts.getJSONObject(1).getJSONObject("inline_data").getString("mime_type"));
         assertTrue(parts.getJSONObject(0).getString("text").contains("부산 금정구 서동 피부과"));
         assertEquals("application/json", body.getJSONObject("generationConfig").getString("responseMimeType"));
+        assertEquals("LOW", body.getJSONObject("generationConfig").getJSONObject("thinkingConfig")
+                .getString("thinkingLevel"));
     }
 
     @Test public void audioResponseCarriesTranscriptAndDestinationIntentTogether() throws Exception {

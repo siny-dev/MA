@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -56,8 +57,8 @@ public final class GeminiUnavailableRetryTest {
 
         assertTrue(error.getMessage().contains("일시적으로 혼잡"));
         assertTrue(error.getMessage().contains("HTTP 503"));
-        assertEquals(3, requestCount.get());
-        assertEquals(2, waits.size());
+        assertEquals(4, requestCount.get());
+        assertEquals(3, waits.size());
     }
 
     @Test public void doesNotRetryAuthenticationErrors() {
@@ -75,22 +76,71 @@ public final class GeminiUnavailableRetryTest {
         assertTrue(waits.isEmpty());
     }
 
+    @Test public void retriesOneSocketTimeoutAndUsesTheLongerAudioDeadline() throws Exception {
+        AtomicInteger requestCount = new AtomicInteger();
+        List<Long> waits = new ArrayList<>();
+        List<FakeConnection> connections = new ArrayList<>();
+        GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
+            FakeConnection connection;
+            if (requestCount.getAndIncrement() == 0) {
+                connection = new FakeConnection(url, 200, SUCCESS,
+                        new SocketTimeoutException("simulated response timeout"));
+            } else {
+                connection = new FakeConnection(url, 200, SUCCESS);
+            }
+            connections.add(connection);
+            return connection;
+        }, waits::add);
+
+        assertEquals("OK", client.generate(new JSONObject(), GeminiAssistantClient.AUDIO_READ_TIMEOUT_MS));
+
+        assertEquals(2, requestCount.get());
+        assertEquals(1, waits.size());
+        assertTrue(waits.get(0) >= 900L);
+        assertEquals(60000, connections.get(0).getReadTimeout());
+        assertEquals(60000, connections.get(1).getReadTimeout());
+    }
+
+    @Test public void reportsTimeoutInPlainKoreanAfterItsSingleRetry() {
+        AtomicInteger requestCount = new AtomicInteger();
+        GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
+            requestCount.incrementAndGet();
+            return new FakeConnection(url, 200, SUCCESS,
+                    new SocketTimeoutException("simulated response timeout"));
+        }, ignored -> { });
+
+        IOException error = assertThrows(IOException.class,
+                () -> client.generate(new JSONObject(), GeminiAssistantClient.AUDIO_READ_TIMEOUT_MS));
+
+        assertTrue(error.getMessage().contains("응답이 늦어졌어요"));
+        assertEquals(2, requestCount.get());
+    }
+
     private static final class FakeConnection extends HttpURLConnection {
         private final int status;
         private final byte[] body;
         private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+        private final IOException responseFailure;
 
         FakeConnection(URL url, int status, String body) {
+            this(url, status, body, null);
+        }
+
+        FakeConnection(URL url, int status, String body, IOException responseFailure) {
             super(url);
             this.status = status;
             this.body = body.getBytes(StandardCharsets.UTF_8);
+            this.responseFailure = responseFailure;
         }
 
         @Override public void connect() { }
         @Override public void disconnect() { }
         @Override public boolean usingProxy() { return false; }
         @Override public OutputStream getOutputStream() { return request; }
-        @Override public int getResponseCode() { return status; }
+        @Override public int getResponseCode() throws IOException {
+            if (responseFailure != null) throw responseFailure;
+            return status;
+        }
         @Override public InputStream getInputStream() { return new ByteArrayInputStream(body); }
         @Override public InputStream getErrorStream() { return new ByteArrayInputStream(body); }
     }

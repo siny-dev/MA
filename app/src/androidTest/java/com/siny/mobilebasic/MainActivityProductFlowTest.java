@@ -1,9 +1,11 @@
 package com.siny.mobilebasic;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
@@ -14,6 +16,8 @@ import android.widget.TextView;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+
+import com.siny.mobilebasic.modules.SecureSettings;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -81,6 +85,68 @@ public final class MainActivityProductFlowTest {
             }
             assertTrue("test must restore the user's original encrypted credentials", restore.commit());
         }
+    }
+
+    @Test public void heldMicShowsThatItIsListeningAndCancelStopsWithoutSendingAnApiRequest() throws Exception {
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        android.content.Context context = instrumentation.getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
+        String[] credentialKeys = {
+                "ma_clova_studio_api_key_gcm",
+                "ma_naver_api_key_id_gcm",
+                "ma_naver_api_key_gcm"
+        };
+        String[] savedValues = new String[credentialKeys.length];
+        boolean[] hadSavedValues = new boolean[credentialKeys.length];
+        for (int i = 0; i < credentialKeys.length; i++) {
+            hadSavedValues[i] = preferences.contains(credentialKeys[i]);
+            savedValues[i] = preferences.getString(credentialKeys[i], null);
+        }
+        instrumentation.getUiAutomation().grantRuntimePermission(context.getPackageName(),
+                Manifest.permission.RECORD_AUDIO);
+        Activity activity = null;
+        try {
+            new SecureSettings(context, AppIdentity.APP_ID)
+                    .saveAssistant("fake-test-key", "fake-client-id", "fake-client-secret");
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            assertNotNull("MA launch activity must be registered", launch);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity = instrumentation.startActivitySync(launch);
+            instrumentation.waitForIdleSync();
+
+            TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
+            assertNotNull("held microphone control should be visible", microphone);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+
+            assertEquals("microphone should visibly enter its held-recording state", "듣는 중…",
+                    microphone.getText().toString());
+            String status = conversationStatus(activity);
+            assertTrue("held microphone should not look inactive; status=" + status,
+                    status.contains("듣고 있어요") || status.contains("음성이 들어오고 있어요"));
+
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            instrumentation.waitForIdleSync();
+            assertTrue(conversationStatus(activity).contains("음성 입력을 취소했어요"));
+        } finally {
+            if (activity != null) activity.finish();
+            SharedPreferences.Editor restore = preferences.edit();
+            for (int i = 0; i < credentialKeys.length; i++) {
+                if (hadSavedValues[i]) restore.putString(credentialKeys[i], savedValues[i]);
+                else restore.remove(credentialKeys[i]);
+            }
+            assertTrue("instrumentation must restore the original API settings", restore.commit());
+        }
+    }
+
+    private static void dispatchTouch(android.app.Instrumentation instrumentation, View view, int action) {
+        instrumentation.runOnMainSync(() -> {
+            long now = SystemClock.uptimeMillis();
+            MotionEvent event = MotionEvent.obtain(now, now, action,
+                    view.getWidth() / 2f, view.getHeight() / 2f, 0);
+            view.dispatchTouchEvent(event);
+            event.recycle();
+        });
     }
 
     private static TextView findText(View view, String value) {

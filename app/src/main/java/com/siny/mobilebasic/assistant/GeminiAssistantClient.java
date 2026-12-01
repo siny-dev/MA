@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.Collections;
 import java.util.List;
@@ -17,8 +18,11 @@ import java.util.concurrent.ThreadLocalRandom;
 /** Uses Google's Gemini free tier for Korean intent, place ranking, and audio transcription. */
 public final class GeminiAssistantClient {
     private static final String ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
-    private static final int MAX_UNAVAILABLE_RETRIES = 2;
+    private static final int MAX_UNAVAILABLE_RETRIES = 3;
+    private static final int MAX_TIMEOUT_RETRIES = 1;
     private static final long INITIAL_RETRY_DELAY_MS = 800L;
+    static final int DEFAULT_READ_TIMEOUT_MS = 30000;
+    static final int AUDIO_READ_TIMEOUT_MS = 60000;
     private final String apiKey;
     private final ConnectionFactory connectionFactory;
     private final RetryWaiter retryWaiter;
@@ -47,7 +51,7 @@ public final class GeminiAssistantClient {
         if (wav.length > 8 * 1024 * 1024) throw new IOException("녹음이 너무 깁니다. 짧게 나누어 말씀해 주세요.");
         try {
             JSONObject body = audioUnderstandingBody(previousRequest, pendingCandidate, wav, history);
-            return parseVoiceUnderstanding(parseJsonObject(generate(body)), pendingCandidate != null);
+            return parseVoiceUnderstanding(parseJsonObject(generate(body, AUDIO_READ_TIMEOUT_MS)), pendingCandidate != null);
         } catch (JSONException e) {
             throw new IOException("음성 대화 요청을 만들지 못했습니다.", e);
         }
@@ -101,6 +105,7 @@ public final class GeminiAssistantClient {
         body.put("generationConfig", new JSONObject()
                 .put("temperature", 0.1)
                 .put("maxOutputTokens", 1024)
+                .put("thinkingConfig", new JSONObject().put("thinkingLevel", "LOW"))
                 .put("responseMimeType", "application/json"));
         return body;
     }
@@ -334,31 +339,44 @@ public final class GeminiAssistantClient {
     }
 
     String generate(JSONObject body) throws IOException {
+        return generate(body, DEFAULT_READ_TIMEOUT_MS);
+    }
+
+    String generate(JSONObject body, int readTimeoutMillis) throws IOException {
+        if (readTimeoutMillis <= 0) throw new IllegalArgumentException("read timeout must be positive");
         for (int attempt = 0; ; attempt++) {
             try {
-                return generateOnce(body);
+                return generateOnce(body, readTimeoutMillis);
             } catch (GeminiHttpException error) {
                 if (error.statusCode != 503 || attempt >= MAX_UNAVAILABLE_RETRIES)
                     throw userFacingError(error.statusCode);
-                long backoff = INITIAL_RETRY_DELAY_MS << attempt;
-                long delay = backoff + ThreadLocalRandom.current().nextLong(100L, 401L);
-                try {
-                    retryWaiter.sleep(delay);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException("Gemini 재시도가 중단됐어요. 다시 말씀해 주세요.", interrupted);
-                }
+                waitBeforeRetry(attempt);
+            } catch (SocketTimeoutException timeout) {
+                if (attempt >= MAX_TIMEOUT_RETRIES)
+                    throw new IOException("Gemini 응답이 늦어졌어요. 인터넷 연결을 확인한 뒤 다시 말씀해 주세요.", timeout);
+                waitBeforeRetry(attempt);
             }
         }
     }
 
-    private String generateOnce(JSONObject body) throws IOException {
+    private void waitBeforeRetry(int attempt) throws IOException {
+        long backoff = INITIAL_RETRY_DELAY_MS << attempt;
+        long delay = backoff + ThreadLocalRandom.current().nextLong(100L, 401L);
+        try {
+            retryWaiter.sleep(delay);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Gemini 재시도가 중단됐어요. 다시 말씀해 주세요.", interrupted);
+        }
+    }
+
+    private String generateOnce(JSONObject body, int readTimeoutMillis) throws IOException {
         HttpURLConnection connection = connectionFactory.open(new URL(ENDPOINT));
         try {
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setConnectTimeout(10000);
-            connection.setReadTimeout(30000);
+            connection.setReadTimeout(readTimeoutMillis);
             connection.setRequestProperty("x-goog-api-key", apiKey);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Accept", "application/json");
