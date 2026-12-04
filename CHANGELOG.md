@@ -1,4 +1,4 @@
-## 1.0.061 development (2026-12-01)
+## 1.0.062 development (2026-12-04)
 
 - Recover the voice recorder cleanly if Android fails to start microphone capture, so a failed press cannot leave later presses stuck in a false recording state.
 - Show live microphone input feedback while the button is held and reject digital silence before sending an empty recording to Gemini.
@@ -7,7 +7,7 @@
 - Give Gemini audio replies a longer response window, use a low-latency thinking level for the short voice task, retry temporary server-busy responses with bounded backoff and retry one socket timeout.
 - Show clear Korean guidance for microphone silence, slow AI responses, and unavailable internet instead of leaving the user with a dead-looking input or raw timeout.
 - Add unit coverage for silence detection, received audio, microphone-start recovery, and Gemini timeout retry behavior.
-- Advance the local development baseline to 1.0.061/versionCode 1072.
+- Advance the local development baseline to 1.0.062/versionCode 1080, above all install codes still advertised for rollback.
 
 ## 1.0.060 development (2026-12-01)
 
