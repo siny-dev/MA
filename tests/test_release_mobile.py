@@ -56,6 +56,24 @@ class MobileReleaseTests(unittest.TestCase):
             runner.assert_release_app_launches(lambda *args: ["adb", *args],
                                                "stable-baseline", Path("."))
 
+    def test_release_pair_gate_installs_exact_candidate_over_exact_baseline(self):
+        ok = lambda stdout="", returncode=0: subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=stdout, stderr="")
+        with patch.object(runner.subprocess, "run", side_effect=[
+                ok("Success\n"), ok("versionCode=1080 versionName=1.0.062\n")]) as run:
+            runner.install_release_candidate_over_baseline(
+                lambda *args: ["adb", *args], Path("candidate.apk"), "1.0.062", 1080)
+        self.assertEqual(
+            ["adb", "install", "-r", "candidate.apk"],
+            run.call_args_list[0].args[0])
+
+    def test_release_pair_gate_rejects_android_package_manager_failure(self):
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+        with patch.object(runner.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, "Android rejected the exact signed candidate"):
+                runner.install_release_candidate_over_baseline(
+                    lambda *args: ["adb", *args], Path("candidate.apk"), "1.0.062", 1080)
+
     def test_promotion_avd_gate_fails_closed_when_emulator_regression_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

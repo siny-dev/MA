@@ -99,34 +99,24 @@ def assert_installed_version(adb_command, version: str, code: int) -> None:
         raise RuntimeError(f"AVD installed package is not the expected {version} ({code}).")
 
 
-def wait_for_release_update(adb_command, version: str, code: int, timeout_seconds: int = 180) -> None:
-    """Require the exact stable release binary to self-update from the public feed."""
-    deadline = time.monotonic() + timeout_seconds
-    last_package_state = ""
-    while time.monotonic() < deadline:
-        last_package_state = subprocess.run(
-            adb_command("shell", "dumpsys", "package", PACKAGE), check=False,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-        ).stdout
-        actual_code = re.search(r"\bversionCode=(\d+)\b", last_package_state)
-        actual_name = re.search(r"\bversionName=([^\s]+)", last_package_state)
-        if (actual_code and int(actual_code.group(1)) == code
-                and actual_name and actual_name.group(1) == version):
-            return
-        activities = subprocess.run(
-            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
-        ).stdout
-        if re.search(r"(?:topResumedActivity|mResumedActivity).*?(?:packageinstaller|permissioncontroller)",
-                     activities, re.IGNORECASE):
-            raise RuntimeError(
-                "The stable release opened Android's installer UI instead of silently applying its update."
-            )
-        time.sleep(1.0)
-    raise RuntimeError(
-        f"The stable release did not silently self-update to {version} ({code}) from the public feed. "
-        f"Installed package state:\n{last_package_state[-10000:]}"
+def install_release_candidate_over_baseline(adb_command, candidate: Path, version: str, code: int) -> None:
+    """Verify Android accepts the exact signed candidate over the exact stable APK.
+
+    The stable feed intentionally remains unchanged until the promotion gate passes,
+    so a pre-promotion run cannot fetch an unpublished candidate from that feed.
+    The updater's downloader/install-session path is exercised separately against
+    the local test feed below.
+    """
+    install = subprocess.run(
+        adb_command("install", "-r", str(candidate)), check=False,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
+    if install.returncode != 0 or "Success" not in install.stdout:
+        raise RuntimeError(
+            "Android rejected the exact signed candidate over the exact stable release APK:\n"
+            + install.stdout + "\n" + install.stderr
+        )
+    assert_installed_version(adb_command, version, code)
 
 
 def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
@@ -537,31 +527,33 @@ def main() -> int:
         try:
             run(adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}"))
             if release_baseline and release_candidate:
-                # Exercise the exact previous stable binary -> exact signed
-                # candidate using the real public feed and Android's installer.
-                install_baseline = subprocess.run(adb("install", str(release_baseline)), check=True,
-                                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
-                if "Success" not in install_baseline.stdout:
-                    raise RuntimeError("AVD did not install the exact stable release APK.")
+                # Keep the public stable feed unchanged until every promotion gate
+                # passes. Therefore an unpublished candidate cannot be fetched by
+                # the stable APK here; test the exact signed package replacement
+                # and use the local-feed integration below for updater behavior.
+                install_baseline = subprocess.run(
+                    adb("install", str(release_baseline)), check=False,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                )
+                if install_baseline.returncode != 0 or "Success" not in install_baseline.stdout:
+                    raise RuntimeError("AVD did not install the exact stable release APK:\n"
+                                       + install_baseline.stdout + "\n" + install_baseline.stderr)
                 baseline_version = os.environ["MA_AUTOUPDATE_BASELINE_VERSION"]
                 baseline_code = int(os.environ["MA_AUTOUPDATE_BASELINE_VERSION_CODE"])
                 assert_installed_version(adb, baseline_version, baseline_code)
-                # The runner owns this disposable AVD, so preconfigure Android's
-                # per-source install gate. Otherwise the baseline can correctly
-                # open Settings for the already-published candidate while this
-                # helper is only trying to smoke-launch the package.
                 run(adb("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
                 assert_release_app_launches(adb, "stable-baseline", temp)
-                wait_for_release_update(
-                    adb, os.environ["MA_AUTOUPDATE_EXPECTED_VERSION"],
+                run(adb("shell", "am", "force-stop", PACKAGE), check=False)
+                install_release_candidate_over_baseline(
+                    adb, release_candidate, os.environ["MA_AUTOUPDATE_EXPECTED_VERSION"],
                     int(os.environ["MA_AUTOUPDATE_EXPECTED_VERSION_CODE"]),
                 )
-                assert_release_app_launches(adb, "auto-updated-signed-candidate", temp)
+                assert_release_app_launches(adb, "signed-candidate-over-stable-baseline", temp)
                 run(adb("shell", "am", "force-stop", PACKAGE), check=False)
                 removed = subprocess.run(adb("uninstall", PACKAGE), check=True, capture_output=True,
                                          text=True, encoding="utf-8", errors="replace")
                 if "Success" not in removed.stdout:
-                    raise RuntimeError("Could not reset the disposable AVD after the stable-to-candidate check.")
+                    raise RuntimeError("Could not reset the disposable AVD after the stable/candidate pair check.")
             env = base_env.copy()
             env["LOCAL_UPDATE_MANIFEST_URL"] = f"http://127.0.0.1:{PORT}/manifest"
             env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
@@ -635,7 +627,7 @@ def main() -> int:
                     started_emulator.terminate()
             if remaining:
                 raise RuntimeError("Disposable test app cleanup failed: " + uninstall_error)
-    release_pair = "; exact stable release APK upgraded to the signed candidate on Android" if release_baseline else ""
+    release_pair = "; exact stable APK accepted the signed candidate as an Android package update" if release_baseline else ""
     print(f"MA AutoUpdate adversarial checks passed on the AVD using the current source built with version metadata {BASE_VERSION}/{BASE_CODE} (not the archived release APK): failed feeds/downloads preserved the last verified package; stale callbacks were rejected; rollback and installer permission cases were exercised; the source build advanced to {NEXT_VERSION}/{NEXT_CODE}, and its pending state cleared only after PackageManager confirmed installation{release_pair}.")
     return 0
 
