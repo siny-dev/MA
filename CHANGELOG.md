@@ -1,3 +1,11 @@
+## 1.0.063 development (2026-12-04)
+
+- Keep the microphone release event responsive: finger-up now signals capture stop immediately, while AudioRecord stop/release and WAV finalization stay off the UI thread.
+- Use short bounded audio reads so the final spoken samples are collected promptly after release without leaving capture running or blocking the button.
+- When Gemini 3.8 Flash returns HTTP 503, retry once and automatically try the audio-capable Gemini 3.6 Flash fallback; on an audio timeout, move directly to the fallback with a bounded 30-second deadline instead of waiting through a second request to the same model. The recorded audio remains a direct audio input to Gemini.
+- Add regression coverage for finger-up finalization, UI readiness after release, and parsing a recorded audio turn after the primary Gemini model returns 503.
+- Advance the development baseline to 1.0.063 / versionCode 1090, above every install version currently listed for MA rollback.
+
 ## 1.0.062 development (2026-12-04)
 
 - Recover the voice recorder cleanly if Android fails to start microphone capture, so a failed press cannot leave later presses stuck in a false recording state.

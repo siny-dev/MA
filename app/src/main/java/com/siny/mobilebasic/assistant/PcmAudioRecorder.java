@@ -70,7 +70,9 @@ public final class PcmAudioRecorder {
             recorder = candidate;
             recording.set(true);
             AudioCaptureDevice active = candidate;
-            Thread captureThread = new Thread(() -> readLoop(active, bufferSize / 2), "ma-voice-capture");
+            // Small blocking reads bound how much audio can continue after finger-up.
+            Thread captureThread = new Thread(
+                    () -> readLoop(active, Math.min(bufferSize / 2, SAMPLE_RATE / 10)), "ma-voice-capture");
             captureThread.setDaemon(true);
             reader = captureThread;
             captureThread.start();
@@ -131,15 +133,21 @@ public final class PcmAudioRecorder {
         Thread activeReader = reader;
         if (active == null) throw new IOException("녹음이 시작되지 않았어요. 마이크를 다시 눌러 주세요.");
         boolean released = false;
+        boolean stopped = false;
         try {
             stopCapture();
             if (activeReader != null) {
-                joinReader(activeReader, 2500L);
+                joinReader(activeReader, 350L);
+                if (activeReader.isAlive()) {
+                    stopQuietly(active);
+                    stopped = true;
+                    joinReader(activeReader, 1200L);
+                }
                 if (activeReader.isAlive()) {
                     // A blocked AudioRecord.read must not race a subsequent recording session.
                     releaseQuietly(active);
                     released = true;
-                    joinReader(activeReader, 1000L);
+                    joinReader(activeReader, 500L);
                     if (activeReader.isAlive())
                         throw new IOException("마이크 입력을 마치지 못했어요. 잠시 뒤 다시 눌러 주세요.");
                 }
@@ -151,6 +159,7 @@ public final class PcmAudioRecorder {
                 throw new IOException("말씀이 너무 짧거나 녹음되지 않았어요. 마이크를 누른 채 조금 더 길게 말씀해 주세요.");
             return wav(audio);
         } finally {
+            if (!stopped) stopQuietly(active);
             if (!released) releaseQuietly(active);
             if (recorder == active) recorder = null;
             if (reader == activeReader && (activeReader == null || !activeReader.isAlive())) reader = null;
@@ -166,13 +175,24 @@ public final class PcmAudioRecorder {
         }
     }
 
-    /** Stops audio capture immediately on finger-up; joining and encoding happen off the UI thread. */
+    /** Signals the capture loop to stop without making a blocking AudioRecord call on the UI thread. */
     public void stopCapture() {
         recording.set(false);
-        AudioCaptureDevice active = recorder;
-        if (active != null) {
-            try { active.stop(); } catch (RuntimeException ignored) { }
-        }
+    }
+
+    /** Performs final stop/release on a daemon thread when the activity is being destroyed. */
+    public void cancelAsync() {
+        cancelAsync(null);
+    }
+
+    public void cancelAsync(Runnable onComplete) {
+        stopCapture();
+        Thread cleanup = new Thread(() -> {
+            try { cancel(); }
+            finally { if (onComplete != null) onComplete.run(); }
+        }, "ma-voice-cleanup");
+        cleanup.setDaemon(true);
+        cleanup.start();
     }
 
     public int inputLevelRms() { return signalMeter.currentRms(); }
@@ -193,6 +213,11 @@ public final class PcmAudioRecorder {
     private static void releaseQuietly(AudioCaptureDevice device) {
         if (device == null) return;
         try { device.release(); } catch (RuntimeException ignored) { }
+    }
+
+    private static void stopQuietly(AudioCaptureDevice device) {
+        if (device == null) return;
+        try { device.stop(); } catch (RuntimeException ignored) { }
     }
 
     private static byte[] wav(byte[] pcm) {

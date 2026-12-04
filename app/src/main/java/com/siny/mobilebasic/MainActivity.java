@@ -192,7 +192,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        recorder.cancel();
+        // AudioRecord.stop()/release can wait for a blocking read; never do that on the UI thread.
+        recorder.cancelAsync();
         dialogueMemory.clear();
         stopSpeechPlayback();
         if (speech != null) {
@@ -683,7 +684,7 @@ public final class MainActivity extends Activity {
         } catch (Exception e) {
             recording.set(false);
             handler.removeCallbacks(voiceLevelTick);
-            recorder.cancel();
+            recorder.cancelAsync();
             String message = e.getMessage() == null ? "마이크를 시작하지 못했습니다." : e.getMessage();
             showConversation(message);
             speak(message);
@@ -700,7 +701,6 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(voiceLevelTick);
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("말씀을 이해하고 있어요.");
-        recorder.stopCapture();
         long inputGeneration = activeDialogueInputGeneration;
         AtomicBoolean waitingForAssistant = new AtomicBoolean(true);
         Runnable assistantWaitNotice = () -> {
@@ -738,7 +738,7 @@ public final class MainActivity extends Activity {
             waitingForAssistant.set(false);
             handler.removeCallbacks(assistantWaitNotice);
             finishingRecording.set(false);
-            recorder.cancel();
+            recorder.cancelAsync();
             sayAndShow("음성을 처리할 수 없습니다. 다시 시도해 주세요.");
         }
     }
@@ -751,15 +751,7 @@ public final class MainActivity extends Activity {
         recorder.stopCapture();
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("음성 입력을 취소했어요.");
-        try {
-            worker.execute(() -> {
-                try { recorder.cancel(); }
-                finally { finishingRecording.set(false); }
-            });
-        } catch (RejectedExecutionException e) {
-            recorder.cancel();
-            finishingRecording.set(false);
-        }
+        recorder.cancelAsync(() -> handler.post(() -> finishingRecording.set(false)));
     }
 
     private void handleTranscript(String transcript, long inputGeneration) {

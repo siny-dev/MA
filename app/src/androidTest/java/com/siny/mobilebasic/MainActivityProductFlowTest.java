@@ -87,7 +87,7 @@ public final class MainActivityProductFlowTest {
         }
     }
 
-    @Test public void heldMicShowsThatItIsListeningAndCancelStopsWithoutSendingAnApiRequest() throws Exception {
+    @Test public void fingerUpEndsTheHeldMicSessionAndReturnsTheControlToReadyState() throws Exception {
         android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         android.content.Context context = instrumentation.getTargetContext();
         SharedPreferences preferences = context.getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
@@ -125,9 +125,12 @@ public final class MainActivityProductFlowTest {
             assertTrue("held microphone should not look inactive; status=" + status,
                     status.contains("듣고 있어요") || status.contains("음성이 들어오고 있어요"));
 
-            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_UP);
             instrumentation.waitForIdleSync();
-            assertTrue(conversationStatus(activity).contains("음성 입력을 취소했어요"));
+            assertEquals("finger-up should leave the button ready for the next utterance", "말하기",
+                    microphone.getText().toString());
+            assertTrue("release should leave listening state and move to processing or a clear input error",
+                    !conversationStatus(activity).contains("누른 채 가까이 말씀해 주세요."));
         } finally {
             if (activity != null) activity.finish();
             SharedPreferences.Editor restore = preferences.edit();

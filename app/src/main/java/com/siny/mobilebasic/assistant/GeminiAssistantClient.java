@@ -17,12 +17,16 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Uses Google's Gemini free tier for Korean intent, place ranking, and audio transcription. */
 public final class GeminiAssistantClient {
-    private static final String ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
-    private static final int MAX_UNAVAILABLE_RETRIES = 3;
+    private static final String ENDPOINT_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final String PRIMARY_MODEL = "gemini-3.8-flash";
+    // A service outage on the preferred model should not strand a spoken request.
+    // Gemini 3.6 Flash also accepts audio input and structured text output.
+    private static final String FALLBACK_MODEL = "gemini-3.6-flash";
+    private static final int MAX_UNAVAILABLE_RETRIES_PER_MODEL = 1;
     private static final int MAX_TIMEOUT_RETRIES = 1;
     private static final long INITIAL_RETRY_DELAY_MS = 800L;
     static final int DEFAULT_READ_TIMEOUT_MS = 30000;
-    static final int AUDIO_READ_TIMEOUT_MS = 60000;
+    static final int AUDIO_READ_TIMEOUT_MS = 30000;
     private final String apiKey;
     private final ConnectionFactory connectionFactory;
     private final RetryWaiter retryWaiter;
@@ -344,19 +348,33 @@ public final class GeminiAssistantClient {
 
     String generate(JSONObject body, int readTimeoutMillis) throws IOException {
         if (readTimeoutMillis <= 0) throw new IllegalArgumentException("read timeout must be positive");
-        for (int attempt = 0; ; attempt++) {
-            try {
-                return generateOnce(body, readTimeoutMillis);
-            } catch (GeminiHttpException error) {
-                if (error.statusCode != 503 || attempt >= MAX_UNAVAILABLE_RETRIES)
-                    throw userFacingError(error.statusCode);
-                waitBeforeRetry(attempt);
-            } catch (SocketTimeoutException timeout) {
-                if (attempt >= MAX_TIMEOUT_RETRIES)
-                    throw new IOException("Gemini 응답이 늦어졌어요. 인터넷 연결을 확인한 뒤 다시 말씀해 주세요.", timeout);
-                waitBeforeRetry(attempt);
+        IOException lastTransientFailure = null;
+        String[] models = {PRIMARY_MODEL, FALLBACK_MODEL};
+        for (String model : models) {
+            int unavailableRetries = 0;
+            int timeoutRetries = 0;
+            int allowedTimeoutRetries = readTimeoutMillis == AUDIO_READ_TIMEOUT_MS
+                    ? 0 : MAX_TIMEOUT_RETRIES;
+            while (true) {
+                try {
+                    return generateOnce(body, readTimeoutMillis, model);
+                } catch (GeminiHttpException error) {
+                    if (error.statusCode != 503) throw userFacingError(error.statusCode);
+                    lastTransientFailure = error;
+                    if (unavailableRetries >= MAX_UNAVAILABLE_RETRIES_PER_MODEL) break;
+                    waitBeforeRetry(unavailableRetries++);
+                } catch (SocketTimeoutException timeout) {
+                    lastTransientFailure = timeout;
+                    if (timeoutRetries >= allowedTimeoutRetries) break;
+                    waitBeforeRetry(timeoutRetries++);
+                }
             }
         }
+        if (lastTransientFailure instanceof GeminiHttpException)
+            throw new IOException("AI 응답이 지연되어 대체 AI까지 시도했지만 연결되지 않았어요. 잠시 후 다시 말씀해 주세요.",
+                    lastTransientFailure);
+        throw new IOException("AI 응답이 늦어 대체 AI까지 시도했지만 연결되지 않았어요. 잠시 후 다시 말씀해 주세요.",
+                lastTransientFailure);
     }
 
     private void waitBeforeRetry(int attempt) throws IOException {
@@ -370,8 +388,9 @@ public final class GeminiAssistantClient {
         }
     }
 
-    private String generateOnce(JSONObject body, int readTimeoutMillis) throws IOException {
-        HttpURLConnection connection = connectionFactory.open(new URL(ENDPOINT));
+    private String generateOnce(JSONObject body, int readTimeoutMillis, String model) throws IOException {
+        HttpURLConnection connection = connectionFactory.open(
+                new URL(ENDPOINT_PREFIX + model + ":generateContent"));
         try {
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);

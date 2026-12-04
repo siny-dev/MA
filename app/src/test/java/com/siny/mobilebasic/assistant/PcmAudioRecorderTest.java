@@ -52,6 +52,28 @@ public final class PcmAudioRecorderTest {
         assertFalse(recorder.hasCapturedSignal());
     }
 
+    @Test public void fingerUpStopSignalDoesNotBlockCallerAndFinalizationStopsCaptureDevice() throws Exception {
+        FakeCaptureDevice capture = new FakeCaptureDevice(speechSamples(), false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) { return capture; }
+        });
+
+        recorder.start();
+        waitForSignal(recorder);
+        long started = System.nanoTime();
+        recorder.stopCapture();
+        long elapsedMillis = (System.nanoTime() - started) / 1_000_000L;
+
+        assertTrue("finger-up must return immediately instead of blocking the UI", elapsedMillis < 100L);
+        assertEquals("UI stop signal must not call AudioRecord.stop", 0, capture.stopCalls);
+
+        byte[] wav = recorder.stopAndGetWav();
+        assertTrue("captured speech must still be finalized into a WAV payload", wav.length > 44);
+        assertEquals("background finalization must stop the hardware exactly once", 1, capture.stopCalls);
+        assertTrue(capture.released);
+    }
+
     private static short[] speechSamples() {
         short[] samples = new short[8192];
         for (int i = 0; i < samples.length; i++) samples[i] = (short) ((i % 2 == 0) ? 700 : -700);
@@ -76,6 +98,7 @@ public final class PcmAudioRecorderTest {
         private int offset;
         volatile boolean released;
         volatile boolean deliveredSamples;
+        volatile int stopCalls;
 
         FakeCaptureDevice(short[] samples, boolean failStart) {
             this.samples = samples;
@@ -94,7 +117,7 @@ public final class PcmAudioRecorderTest {
             deliveredSamples = true;
             return copied;
         }
-        @Override public void stop() { }
+        @Override public void stop() { stopCalls++; }
         @Override public void release() { released = true; }
     }
 }

@@ -27,11 +27,13 @@ public final class GeminiUnavailableRetryTest {
     private static final String UNAVAILABLE =
             "{\"error\":{\"status\":\"UNAVAILABLE\",\"message\":\"temporarily overloaded\"}}";
 
-    @Test public void retriesTwo503ResponsesWithIncreasingWaitsThenReturnsTheActualResponse() throws Exception {
+    @Test public void switchesToTheAudioCapableFallbackAfterPrimaryModelRemainsUnavailable() throws Exception {
         List<Integer> statuses = Arrays.asList(503, 503, 200);
         AtomicInteger requestCount = new AtomicInteger();
         List<Long> waits = new ArrayList<>();
+        List<String> requestedModels = new ArrayList<>();
         GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
+            requestedModels.add(url.getPath());
             int index = requestCount.getAndIncrement();
             int status = statuses.get(index);
             return new FakeConnection(url, status, status == 200 ? SUCCESS : UNAVAILABLE);
@@ -39,10 +41,39 @@ public final class GeminiUnavailableRetryTest {
 
         assertEquals("OK", client.generate(new JSONObject()));
         assertEquals(3, requestCount.get());
-        assertEquals(2, waits.size());
+        assertEquals(1, waits.size());
         assertTrue(waits.get(0) >= 900L);
-        assertTrue(waits.get(1) >= 1700L);
-        assertTrue(waits.get(1) > waits.get(0));
+        assertTrue(requestedModels.get(0).contains("gemini-3.8-flash:generateContent"));
+        assertTrue(requestedModels.get(2).contains("gemini-3.6-flash:generateContent"));
+    }
+
+    @Test public void recordedAudioStillProducesAParsedTurnAfterPrimaryModel503() throws Exception {
+        AtomicInteger requestCount = new AtomicInteger();
+        List<String> requestedModels = new ArrayList<>();
+        List<byte[]> requestBodies = new ArrayList<>();
+        String structuredTurn = "{\"transcript\":\"부산 금정구 서동 피부과\","
+                + "\"kind\":\"search\",\"requestAction\":\"new\","
+                + "\"resolvedRequest\":\"부산 금정구 서동 피부과\","
+                + "\"searchQuery\":\"부산 금정구 서동 피부과\",\"reply\":\"피부과를 찾아볼게요.\"}";
+        String voiceResponse = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":"
+                + JSONObject.quote(structuredTurn) + "}]}}]}";
+        GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
+            requestedModels.add(url.getPath());
+            int attempt = requestCount.getAndIncrement();
+            return new FakeConnection(url, attempt < 2 ? 503 : 200,
+                    attempt < 2 ? UNAVAILABLE : voiceResponse, null, requestBodies);
+        }, ignored -> { });
+
+        GeminiAssistantClient.VoiceUnderstanding result = client.understandAudio(
+                "", null, new byte[44], java.util.Collections.emptyList());
+
+        assertEquals("부산 금정구 서동 피부과", result.transcript);
+        assertEquals("부산 금정구 서동 피부과", result.interpretation.searchQuery);
+        assertEquals(3, requestCount.get());
+        assertTrue(requestedModels.get(2).contains("gemini-3.6-flash:generateContent"));
+        String fallbackRequest = new String(requestBodies.get(2), StandardCharsets.UTF_8);
+        assertTrue(fallbackRequest.contains("\"inline_data\""));
+        assertTrue(fallbackRequest.contains("audio/wav"));
     }
 
     @Test public void reportsServiceBusyAfterTheBoundedRetryLimit() {
@@ -55,10 +86,10 @@ public final class GeminiUnavailableRetryTest {
 
         IOException error = assertThrows(IOException.class, () -> client.generate(new JSONObject()));
 
-        assertTrue(error.getMessage().contains("일시적으로 혼잡"));
-        assertTrue(error.getMessage().contains("HTTP 503"));
+        assertTrue(error.getMessage().contains("응답이 지연되어"));
+        assertTrue(error.getMessage().contains("대체 AI"));
         assertEquals(4, requestCount.get());
-        assertEquals(3, waits.size());
+        assertEquals(2, waits.size());
     }
 
     @Test public void doesNotRetryAuthenticationErrors() {
@@ -76,7 +107,7 @@ public final class GeminiUnavailableRetryTest {
         assertTrue(waits.isEmpty());
     }
 
-    @Test public void retriesOneSocketTimeoutAndUsesTheLongerAudioDeadline() throws Exception {
+    @Test public void switchesToFallbackOnAudioTimeoutWithoutRepeatingTheSlowPrimaryRequest() throws Exception {
         AtomicInteger requestCount = new AtomicInteger();
         List<Long> waits = new ArrayList<>();
         List<FakeConnection> connections = new ArrayList<>();
@@ -95,13 +126,13 @@ public final class GeminiUnavailableRetryTest {
         assertEquals("OK", client.generate(new JSONObject(), GeminiAssistantClient.AUDIO_READ_TIMEOUT_MS));
 
         assertEquals(2, requestCount.get());
-        assertEquals(1, waits.size());
-        assertTrue(waits.get(0) >= 900L);
-        assertEquals(60000, connections.get(0).getReadTimeout());
-        assertEquals(60000, connections.get(1).getReadTimeout());
+        assertTrue(waits.isEmpty());
+        assertEquals(30000, connections.get(0).getReadTimeout());
+        assertEquals(30000, connections.get(1).getReadTimeout());
+        assertTrue(connections.get(1).getURL().getPath().contains("gemini-3.6-flash"));
     }
 
-    @Test public void reportsTimeoutInPlainKoreanAfterItsSingleRetry() {
+    @Test public void reportsTimeoutAfterThePrimaryAndFallbackAudioDeadlines() {
         AtomicInteger requestCount = new AtomicInteger();
         GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
             requestCount.incrementAndGet();
@@ -112,7 +143,7 @@ public final class GeminiUnavailableRetryTest {
         IOException error = assertThrows(IOException.class,
                 () -> client.generate(new JSONObject(), GeminiAssistantClient.AUDIO_READ_TIMEOUT_MS));
 
-        assertTrue(error.getMessage().contains("응답이 늦어졌어요"));
+        assertTrue(error.getMessage().contains("대체 AI까지 시도"));
         assertEquals(2, requestCount.get());
     }
 
@@ -121,22 +152,39 @@ public final class GeminiUnavailableRetryTest {
         private final byte[] body;
         private final ByteArrayOutputStream request = new ByteArrayOutputStream();
         private final IOException responseFailure;
+        private final List<byte[]> requestBodies;
 
         FakeConnection(URL url, int status, String body) {
-            this(url, status, body, null);
+            this(url, status, body, null, null);
         }
 
         FakeConnection(URL url, int status, String body, IOException responseFailure) {
+            this(url, status, body, responseFailure, null);
+        }
+
+        FakeConnection(URL url, int status, String body, IOException responseFailure,
+                       List<byte[]> requestBodies) {
             super(url);
             this.status = status;
             this.body = body.getBytes(StandardCharsets.UTF_8);
             this.responseFailure = responseFailure;
+            this.requestBodies = requestBodies;
         }
 
         @Override public void connect() { }
         @Override public void disconnect() { }
         @Override public boolean usingProxy() { return false; }
-        @Override public OutputStream getOutputStream() { return request; }
+        @Override public OutputStream getOutputStream() {
+            return new OutputStream() {
+                @Override public void write(int value) { request.write(value); }
+                @Override public void write(byte[] value, int offset, int length) {
+                    request.write(value, offset, length);
+                }
+                @Override public void close() {
+                    if (requestBodies != null) requestBodies.add(request.toByteArray());
+                }
+            };
+        }
         @Override public int getResponseCode() throws IOException {
             if (responseFailure != null) throw responseFailure;
             return status;
