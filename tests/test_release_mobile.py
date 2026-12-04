@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import base64
 import os
 import json
@@ -24,6 +25,62 @@ RUNNER_SPEC.loader.exec_module(runner)
 
 
 class MobileReleaseTests(unittest.TestCase):
+    def test_github_http_error_keeps_validation_details_for_repair(self):
+        body = json.dumps({"message": "Validation Failed", "errors": [
+            {"resource": "Release", "code": "already_exists", "field": "tag_name"}
+        ]}).encode("utf-8")
+        error = release.urllib.error.HTTPError("https://api.github.com/releases", 422,
+                                               "Unprocessable Entity", {}, io.BytesIO(body))
+        with patch.object(release.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(release.ReleaseError, "already_exists"):
+                release._api("POST", "https://api.github.com/releases", "test-token", {})
+
+    def test_rollback_catalog_reuses_existing_verified_candidates(self):
+        app = {"app_id": "alarm-123"}
+        mapping = {}
+        current_ref, older_ref = "a" * 40, "b" * 40
+        feed = {
+            "version": "1.0.0", "version_code": 10,
+            "source_ref": current_ref, "source_version_code": 7,
+            "rollback_versions": [{"version": "1.0.0", "source_version_code": 4,
+                                    "source_ref": older_ref}],
+        }
+        verified = {
+            release.candidate_tag("1.0.0", 11, "alarm-123"): {"version": "1.0.0",
+                "version_code": 11, "source_version_code": 7, "source_ref": current_ref},
+            release.candidate_tag("1.0.0", 12, "alarm-123"): {"version": "1.0.0",
+                "version_code": 12, "source_version_code": 4, "source_ref": older_ref},
+        }
+        with (patch.object(release, "_load_identity", return_value=(app, mapping, "siny-dev", "auto-update")),
+              patch.object(release, "_resolve_source_commit", side_effect=lambda _project, ref: ref),
+              patch.object(release, "_verified_rollback_entry", side_effect=lambda _project, tag, _token: verified[tag]) as verify,
+              patch.object(release, "_candidate") as create):
+            entries = release._refresh_rollback_catalog(Path("."), feed, 10, "c" * 40, "token")
+        self.assertEqual(2, len(entries))
+        self.assertEqual(2, verify.call_count)
+        create.assert_not_called()
+
+    def test_rollback_catalog_builds_only_missing_candidate_after_404(self):
+        app = {"app_id": "alarm-123"}
+        mapping = {}
+        current_ref, older_ref = "a" * 40, "b" * 40
+        feed = {
+            "version": "1.0.0", "version_code": 10,
+            "source_ref": current_ref, "source_version_code": 7,
+            "rollback_versions": [{"version": "1.0.0", "source_version_code": 4,
+                                    "source_ref": older_ref}],
+        }
+        current = {"version": "1.0.0", "source_version_code": 7, "source_ref": current_ref}
+        older = {"version": "1.0.0", "source_version_code": 4, "source_ref": older_ref}
+        missing = release.ReleaseError("GitHub API request failed (HTTP 404). Not Found")
+        with (patch.object(release, "_load_identity", return_value=(app, mapping, "siny-dev", "auto-update")),
+              patch.object(release, "_resolve_source_commit", side_effect=lambda _project, ref: ref),
+              patch.object(release, "_verified_rollback_entry", side_effect=[current, missing, older]),
+              patch.object(release, "_candidate") as create):
+            entries = release._refresh_rollback_catalog(Path("."), feed, 10, "c" * 40, "token")
+        self.assertEqual(2, len(entries))
+        create.assert_called_once_with(Path("."), "1.0.0", 12, older_ref, source_version_code=4)
+
     def test_release_gate_stages_unicode_project_paths_under_ascii_temp_root(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -287,12 +344,23 @@ class MobileReleaseTests(unittest.TestCase):
                        {"version": "2.5", "source_version_code": 7, "source_ref": "c" * 40},
                    ]}
         built = []
+        sources = {
+            "candidate-alarm-v3.0-22": {"version": "3.0", "source_version_code": 8, "source_ref": "a" * 40},
+            "candidate-alarm-v2.5-23": {"version": "2.5", "source_version_code": 7, "source_ref": "c" * 40},
+            "candidate-alarm-v2.0-24": {"version": "2.0", "source_version_code": 5, "source_ref": "b" * 40},
+        }
+        missing = set()
         def create(project, name, install_code, source_ref, source_version_code=None):
             built.append((name, install_code, source_ref, source_version_code))
+        def verify(project, tag, token):
+            if tag not in missing:
+                missing.add(tag)
+                raise release.ReleaseError("GitHub API request failed (HTTP 404). Not Found")
+            return {**sources[tag], "release_tag": tag}
         with (patch.object(release, "_load_identity", return_value=({"app_id": "alarm"}, {}, "", "")),
+              patch.object(release, "_resolve_source_commit", side_effect=lambda project, ref: ref),
               patch.object(release, "_candidate", side_effect=create),
-              patch.object(release, "_verified_rollback_entry", side_effect=lambda project, tag, token:
-                           {"release_tag": tag})):
+              patch.object(release, "_verified_rollback_entry", side_effect=verify)):
             result = release._refresh_rollback_catalog(Path("."), current, 21, "d" * 40, "token")
         self.assertEqual([("3.0", 22, "a" * 40, 8), ("2.5", 23, "c" * 40, 7),
                           ("2.0", 24, "b" * 40, 5)], built)

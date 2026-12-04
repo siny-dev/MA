@@ -298,12 +298,19 @@ def _api(method: str, url: str, token: str, body: dict[str, Any] | bytes | None 
                 return value if isinstance(value, dict) else {}
             return payload
     except urllib.error.HTTPError as exc:
+        message = ""
+        detail = ""
         try:
             body_text = exc.read(4096).decode("utf-8", "replace")
-            message = json.loads(body_text).get("message", "")
+            error_body = json.loads(body_text)
+            message = str(error_body.get("message", ""))
+            errors = error_body.get("errors")
+            if errors:
+                detail = json.dumps(errors, ensure_ascii=False, separators=(",", ":"))[:240]
         except Exception:
-            message = ""
-        raise ReleaseError(f"GitHub API request failed (HTTP {exc.code}). {str(message)[:240]}") from exc
+            pass
+        suffix = f" {detail}" if detail else ""
+        raise ReleaseError(f"GitHub API request failed (HTTP {exc.code}). {message[:180]}{suffix}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise ReleaseError("GitHub could not be reached or returned invalid JSON.") from exc
 
@@ -731,12 +738,23 @@ def _refresh_rollback_catalog(project: Path, current_feed: dict[str, Any],
             unique[source["source_ref"]] = source
     ordered = sorted(unique.values(), key=lambda item: item["source_version_code"], reverse=True)[:MAX_ROLLBACK_VERSIONS]
     entries: list[dict[str, Any]] = []
+    app_id = str(_load_identity(project)[0]["app_id"])
     for offset, source in enumerate(ordered, start=1):
         install_code = next_stable_version_code + offset
-        _candidate(project, source["version"], install_code, source["source_ref"],
-                   source_version_code=source["source_version_code"])
-        tag = candidate_tag(source["version"], install_code, str(_load_identity(project)[0]["app_id"]))
-        entries.append(_verified_rollback_entry(project, tag, token))
+        tag = candidate_tag(source["version"], install_code, app_id)
+        try:
+            entry = _verified_rollback_entry(project, tag, token)
+        except ReleaseError as exc:
+            if "(HTTP 404)" not in str(exc):
+                raise
+            _candidate(project, source["version"], install_code, source["source_ref"],
+                       source_version_code=source["source_version_code"])
+            entry = _verified_rollback_entry(project, tag, token)
+        if (entry.get("version") != source["version"]
+                or entry.get("source_version_code") != source["source_version_code"]
+                or entry.get("source_ref") != source["source_ref"]):
+            raise ReleaseError("Existing rollback candidate tag points to a different source; refusing to overwrite it.")
+        entries.append(entry)
     return entries
 
 
