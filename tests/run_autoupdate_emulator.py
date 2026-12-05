@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = Path(r"C:\AI-Work\Toolchains\MobileBasicTool")
 ADB = TOOLCHAIN / "android-sdk" / "platform-tools" / "adb.exe"
 EMULATOR = TOOLCHAIN / "android-sdk" / "emulator" / "emulator.exe"
-AVD_NAME = os.environ.get("MA_AUTOUPDATE_AVD_NAME", "MA_A34_Sim")
+AVD_NAME = os.environ.get("MA_AUTOUPDATE_AVD_NAME", "MA_AutoUpdate_ReleaseGate")
 PACKAGE = "com.siny.apps.ma_3c44c3e1b8"
 TEST_PACKAGE = PACKAGE + ".test"
 APP_ID = "ma-3c44c3e1b8"
@@ -295,8 +295,51 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
 
     if installed_version_code(adb_command()) != NEXT_CODE:
         raise RuntimeError("Android PackageManager did not report the candidate version after installation.")
-    run(adb_command("shell", "monkey", "-p", PACKAGE, "1"))
-    time.sleep(3.0)
+    # Do not launch MA from the host here: that would hide the exact regression
+    # reported on-device (the package installs, but MA stays closed). The only
+    # acceptable launch is PackageInstaller's completion PendingIntent.
+    relaunch_deadline = time.monotonic() + 30
+    process_id = ""
+    while time.monotonic() < relaunch_deadline:
+        activity_state = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        if re.search(
+                r"(?:topResumedActivity|mResumedActivity).*?" + re.escape(PACKAGE)
+                + r"/com\.siny\.mobilebasic\.MainActivity", activity_state):
+            process = subprocess.run(
+                adb_command("shell", "pidof", PACKAGE), check=False,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            )
+            process_id = process.stdout.strip()
+            if process.returncode == 0 and process_id:
+                break
+        time.sleep(0.5)
+    else:
+        diagnostics = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        log = subprocess.run(
+            adb_command("logcat", "-d", "-t", "3000"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+        ).stdout
+        relevant = [line for line in log.splitlines() if any(tag in line for tag in
+                     ("AutoUpdateInstall", "PackageInstaller", "ActivityTaskManager",
+                      "ActivityStarter", "BackgroundActivityStart", "AndroidRuntime"))]
+        failure = (
+            "PackageInstaller applied the update but did not automatically reopen MA; "
+            "the test intentionally does not tap the launcher.\n"
+            + diagnostics[-12000:] + "\nRelevant callback/launch logcat:\n"
+            + "\n".join(relevant[-250:])
+        )
+        diagnostic_path = ROOT / "app" / "build" / "outputs" / "avd-instrumentation" / "relaunch-failure.txt"
+        diagnostic_path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic_path.write_text(failure, encoding="utf-8")
+        raise RuntimeError(failure)
+    if installed_version_code(adb_command()) != NEXT_CODE or not process_id:
+        raise RuntimeError("MA did not remain running on the newly installed version after callback relaunch.")
 
 
 def main() -> int:
@@ -587,7 +630,8 @@ def main() -> int:
             if "Forced old-source PackageInstaller state:" not in log:
                 raise RuntimeError("The forced older-source package did not reach Android's installer boundary.")
             if "Automatic launch update reached Android permission gate" not in log:
-                raise RuntimeError("The base app did not automatically check and stage its launch update.")
+                raise RuntimeError("The base app did not automatically check and stage its launch update.\n"
+                                   + log)
             run(adb("shell", "am", "force-stop", PACKAGE), check=False)
             install = subprocess.run(adb("install", "-r", str(forced_candidate)), cwd=ROOT,
                                      check=True, capture_output=True, text=True, encoding="utf-8",

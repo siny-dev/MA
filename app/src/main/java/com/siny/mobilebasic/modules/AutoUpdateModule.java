@@ -1,6 +1,7 @@
 package com.siny.mobilebasic.modules;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -344,9 +345,13 @@ public final class AutoUpdateModule {
                     // background-activity launch rules, leaving MA closed after a successful update.
                     Intent resultIntent=new Intent(context,com.siny.mobilebasic.MainActivity.class)
                             .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                             .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
+                    ActivityOptions callbackOptions=installerCallbackActivityOptions();
+                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags,
+                            callbackOptions==null?null:callbackOptions.toBundle());
                     // PackageInstaller refuses commit while any write stream remains open.
                     session.commit(callback.getIntentSender());
                 }
@@ -366,6 +371,20 @@ public final class AutoUpdateModule {
                     : "Android 설치 단계에서 업데이트를 적용하지 못했습니다. 최신 버전을 다시 확인하세요.";
             return new Result("error",message,settings.pendingUpdateVersionCode());
         }
+    }
+
+    /**
+     * PackageInstaller sends this activity PendingIntent after committing an app update,
+     * when MA's process has been stopped. Apps targeting Android 15 must explicitly
+     * delegate background-launch privileges to the PendingIntent sender or Android may
+     * install the package without reopening MA.
+     */
+    static ActivityOptions installerCallbackActivityOptions() {
+        if (Build.VERSION.SDK_INT < 34) return null;
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setPendingIntentCreatorBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+        return options;
     }
 
     static int userActionRequirement(boolean hasUpdateWithoutUserActionPermission) {

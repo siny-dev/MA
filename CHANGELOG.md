@@ -1,3 +1,10 @@
+## 1.0.067 development (2026-12-06)
+
+- Explicitly grant Android 15's `PackageInstaller` completion PendingIntent permission to reopen MA's launcher Activity after the app process is stopped during update installation.
+- Extend the AVD update gate to require that MA returns to the foreground by its own installer callback after the package version changes; remove the host-side launcher tap that previously hid a failed relaunch.
+- Add instrumentation coverage for the exact background-activity launch mode attached to the production installer callback.
+- Set install versionCode to 1127, above every version currently advertised in the stable and rollback feeds.
+
 ## 1.0.065 (2026-12-05)
 
 ## 1.0.066 development (2026-12-05)

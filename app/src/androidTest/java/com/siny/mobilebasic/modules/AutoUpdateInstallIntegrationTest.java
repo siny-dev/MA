@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.app.ActivityOptions;
 import android.os.Build;
 import android.os.Bundle;
 
@@ -20,12 +21,23 @@ import org.junit.runner.RunWith;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /** Stages a disposable candidate; the host launches MA after instrumentation has exited. */
 @RunWith(AndroidJUnit4.class)
 public final class AutoUpdateInstallIntegrationTest {
+    @Test public void installerCallbackAllowsAndroid15ToReopenMainActivity() {
+        assumeTrue("PendingIntent creator BAL opt-in is required on Android 14+.",
+                Build.VERSION.SDK_INT >= 34);
+        ActivityOptions options = AutoUpdateModule.installerCallbackActivityOptions();
+        assertNotNull("The PackageInstaller callback must explicitly grant its activity launch.", options);
+        assertEquals("The callback must permit PackageInstaller to reopen MA after the app process stops.",
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                options.getPendingIntentCreatorBackgroundActivityStartMode());
+    }
+
     @Test public void verifiedPackageReachesAndroidInstallerWithoutLosingRecoveryState() {
         Context context = ApplicationProvider.getApplicationContext();
         SecureSettings settings = new SecureSettings(context, AppIdentity.APP_ID);
