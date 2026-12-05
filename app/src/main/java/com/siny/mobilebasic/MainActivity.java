@@ -32,6 +32,7 @@ import android.widget.Toast;
 import android.speech.tts.TextToSpeech;
 
 import com.siny.mobilebasic.assistant.GeminiAssistantClient;
+import com.siny.mobilebasic.assistant.GeminiLiveAssistantClient;
 import com.siny.mobilebasic.assistant.AssistantDialogueMemory;
 import com.siny.mobilebasic.assistant.AssistantFlowGuard;
 import com.siny.mobilebasic.assistant.DestinationContext;
@@ -108,6 +109,10 @@ public final class MainActivity extends Activity {
     private TextView settingsSyncStatus;
     private TextView settingsUpdateStatus;
     private final PcmAudioRecorder recorder = new PcmAudioRecorder();
+    private volatile GeminiLiveAssistantClient liveAssistant;
+    private volatile long liveVerifiedTaskId;
+    private volatile boolean liveVoiceCaptureActive;
+    private volatile boolean liveRouteLaunchPending;
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private final AtomicBoolean finishingRecording = new AtomicBoolean(false);
     private final AtomicLong dialogueInputGeneration = new AtomicLong();
@@ -127,6 +132,8 @@ public final class MainActivity extends Activity {
     private File clovaAudioFile;
     private volatile long clovaVoiceRetryAfterMillis;
     private boolean installPermissionSettingsOpened;
+    private int handledUpdateInstallSessionId = -1;
+    private int handledUpdateInstallStatus = -1;
     private volatile String destinationRequest = "";
     private final Runnable maxRecordingTime = this::finishVoiceInput;
     private final Runnable voiceLevelTick = new Runnable() {
@@ -177,6 +184,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        handleUpdateInstallResult(getIntent());
         syncMandatoryUpdateGate();
         if (moduleFailure.isEmpty()) {
             handler.removeCallbacks(syncTick);
@@ -193,11 +201,20 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleUpdateInstallResult(intent);
+    }
+
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         // AudioRecord.stop()/release can wait for a blocking read; never do that on the UI thread.
         recorder.cancelAsync();
         cancelActiveAssistantRequest();
+        GeminiLiveAssistantClient live = liveAssistant;
+        liveAssistant = null;
+        if (live != null) live.close();
         dialogueMemory.clear();
         stopSpeechPlayback();
         if (speech != null) {
@@ -416,6 +433,80 @@ public final class MainActivity extends Activity {
             }
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
             // The package manager may be reconciling immediately after an in-place update.
+        }
+    }
+
+    /** Handles PackageInstaller results in the launcher Activity, which Android can reopen directly. */
+    private void handleUpdateInstallResult(Intent intent) {
+        if (settings == null || intent == null
+                || !com.siny.mobilebasic.modules.UpdateStatusActivity.ACTION_INSTALL_RESULT.equals(intent.getAction())) return;
+        int sessionId = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, -1);
+        if (sessionId < 0 || sessionId != settings.pendingUpdateInstallSessionId()
+                || settings.pendingUpdatePath().isEmpty()) return;
+        int status = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
+                android.content.pm.PackageInstaller.STATUS_FAILURE);
+        if (handledUpdateInstallSessionId == sessionId && handledUpdateInstallStatus == status) return;
+        handledUpdateInstallSessionId = sessionId;
+        handledUpdateInstallStatus = status;
+        if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirmation = pendingInstallConfirmation(intent);
+            if (confirmation != null) {
+                try {
+                    startActivity(confirmation);
+                } catch (RuntimeException failure) {
+                    settings.markPendingUpdateInstallFailure(false);
+                    Toast.makeText(this, "Android 업데이트 화면을 열지 못했습니다.", Toast.LENGTH_LONG).show();
+                }
+            } else {
+                settings.markPendingUpdateInstallFailure(false);
+                Toast.makeText(this, "Android 업데이트 확인을 시작하지 못했습니다.", Toast.LENGTH_LONG).show();
+            }
+        } else if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+            verifyInstalledUpdateResult(sessionId, 0);
+        } else {
+            boolean terminal = status == android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED
+                    || status == android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED
+                    || status == android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT
+                    || status == android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                    || status == android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID
+                    || status == android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE;
+            settings.markPendingUpdateInstallFailure(terminal);
+            showUpdate(terminal ? "Android가 업데이트를 적용하지 않았습니다." : "업데이트 적용을 다시 시도합니다.");
+        }
+    }
+
+    private void verifyInstalledUpdateResult(int sessionId, int attempt) {
+        if (isFinishing() || isDestroyed() || sessionId != settings.pendingUpdateInstallSessionId()) return;
+        long pendingVersion = settings.pendingUpdateVersionCode();
+        long installedVersion = installedVersionCode();
+        if (pendingVersion > 0 && installedVersion >= pendingVersion) {
+            autoupdate.clearPendingUpdateAfterSuccess();
+            showUpdate("업데이트 완료 · " + installedVersionText());
+            return;
+        }
+        if (attempt + 1 < 12) {
+            handler.postDelayed(() -> verifyInstalledUpdateResult(sessionId, attempt + 1), 250L);
+            return;
+        }
+        // Keep the verified package retryable if PackageManager reports the new version late.
+        settings.markPendingUpdateInstallFailure(false);
+        showUpdate("업데이트 설치 상태를 확인하고 있습니다. 자동으로 다시 확인합니다.");
+    }
+
+    private Intent pendingInstallConfirmation(Intent callback) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return callback.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+        }
+        //noinspection deprecation
+        return (Intent) callback.getParcelableExtra(Intent.EXTRA_INTENT);
+    }
+
+    private long installedVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (PackageManager.NameNotFoundException missing) {
+            return 0L;
         }
     }
 
@@ -643,6 +734,8 @@ public final class MainActivity extends Activity {
 
     private void startVoiceInput() {
         cancelSpeechOutput();
+        GeminiLiveAssistantClient activeLive = liveAssistant;
+        if (activeLive != null) activeLive.interruptOutput();
         if (recording.get()) return;
         if (finishingRecording.get()) {
             if (microphoneButton != null) microphoneButton.setText("준비 중…");
@@ -679,8 +772,12 @@ public final class MainActivity extends Activity {
             return;
         }
         activeDialogueInputGeneration = beginNewDialogueInput();
+        liveRouteLaunchPending = false;
         try {
-            recorder.start();
+            GeminiLiveAssistantClient live = ensureLiveAssistant();
+            live.startUserTurn();
+            liveVoiceCaptureActive = true;
+            recorder.start(live::sendPcmChunk);
             recording.set(true);
             microphoneButton.setText("듣는 중…");
             showConversation("듣고 있어요. 마이크를 누른 채 가까이 말씀해 주세요.");
@@ -690,6 +787,9 @@ public final class MainActivity extends Activity {
             handler.postDelayed(maxRecordingTime, PcmAudioRecorder.MAX_SECONDS * 1000L);
         } catch (Exception e) {
             recording.set(false);
+            liveVoiceCaptureActive = false;
+            GeminiLiveAssistantClient live = liveAssistant;
+            if (live != null) live.endUserTurn();
             handler.removeCallbacks(voiceLevelTick);
             long failedInputGeneration = activeDialogueInputGeneration;
             finishingRecording.set(true);
@@ -704,8 +804,81 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void finishVoiceInput() {
-        if (!recording.get() || !finishingRecording.compareAndSet(false, true)) return;
+    private synchronized GeminiLiveAssistantClient ensureLiveAssistant() {
+        GeminiLiveAssistantClient existing = liveAssistant;
+        if (existing != null) return existing;
+        AtomicReference<GeminiLiveAssistantClient> clientRef = new AtomicReference<>();
+        GeminiLiveAssistantClient created = new GeminiLiveAssistantClient(settings.geminiApiKey(),
+                new GeminiLiveAssistantClient.Listener() {
+                    @Override public void onReady() {
+                        handler.post(() -> {
+                            if (liveAssistant == clientRef.get() && !recording.get())
+                                showConversation("MA가 AI와 연결됐어요. 말하기 버튼을 누르고 말씀해 주세요.");
+                        });
+                    }
+
+                    @Override public void onInputTranscription(String text) {
+                        // Input is streamed as audio to the dialogue model; this transcript is not
+                        // sent to a second recognition or interpretation endpoint.
+                    }
+
+                    @Override public void onOutputTranscription(String text) {
+                        handler.post(() -> {
+                            if (liveAssistant == clientRef.get() && !text.isEmpty())
+                                showConversation("MA: " + text);
+                        });
+                    }
+
+                    @Override public void onFunctionCall(String id, String name, JSONObject args) {
+                        try {
+                            assistantWorker.execute(() -> handleLiveFunctionCall(
+                                    clientRef.get(), id, name, args, activeDialogueInputGeneration));
+                        } catch (RejectedExecutionException e) {
+                            try {
+                                JSONObject failure = new JSONObject().put("ok", false)
+                                        .put("message", "MA가 다른 요청을 처리 중이에요. 잠시 뒤 다시 말씀해 주세요.");
+                                GeminiLiveAssistantClient active = clientRef.get();
+                                if (active != null) active.sendToolResponse(id, name, failure);
+                            } catch (Exception ignored) { }
+                        }
+                    }
+
+                    @Override public void onTurnComplete() {
+                        GeminiLiveAssistantClient active = clientRef.get();
+                        if (active == null) return;
+                        String userText = active.latestInputTranscript();
+                        String assistantText = active.latestOutputTranscript();
+                        if (!userText.isEmpty()) dialogueMemory.addUser(userText);
+                        if (!assistantText.isEmpty()) dialogueMemory.addAssistant(assistantText);
+                        boolean openRoute = liveRouteLaunchPending;
+                        liveRouteLaunchPending = false;
+                        handler.post(() -> {
+                            if (liveAssistant != active || isFinishing() || isDestroyed()) return;
+                            if (openRoute) openConfirmedTransitRoute();
+                            else if (!assistantText.isEmpty()) showConversation("MA: " + assistantText);
+                        });
+                    }
+
+                    @Override public void onError(String message) {
+                        GeminiLiveAssistantClient failed = clientRef.get();
+                        handler.post(() -> {
+                            if (liveAssistant != failed || isFinishing() || isDestroyed()) return;
+                            liveAssistant = null;
+                            if (recording.get()) cancelVoiceInput();
+                            if (failed != null) failed.close();
+                            showConversation(message);
+                        });
+                    }
+                });
+        clientRef.set(created);
+        liveAssistant = created;
+        created.connect();
+        return created;
+    }
+
+    /** Ends the held microphone turn after its final PCM frame; no completed recording is uploaded. */
+    private void finishLiveVoiceInput() {
+        if (!liveVoiceCaptureActive || !recording.get() || !finishingRecording.compareAndSet(false, true)) return;
         if (!recording.compareAndSet(true, false)) {
             finishingRecording.set(false);
             return;
@@ -713,73 +886,191 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(maxRecordingTime);
         handler.removeCallbacks(voiceLevelTick);
         if (microphoneButton != null) microphoneButton.setText("말하기");
-        showConversation("말씀을 이해하고 있어요.");
+        showConversation("AI가 말씀을 듣고 답하고 있어요.");
         long inputGeneration = activeDialogueInputGeneration;
-        AtomicBoolean waitingForAssistant = new AtomicBoolean(true);
-        Runnable assistantWaitNotice = () -> {
-            if (waitingForAssistant.get() && isCurrentDialogueInput(inputGeneration))
-                showConversation("음성은 들어왔어요. AI가 답을 준비하고 있어요.");
-        };
-        handler.postDelayed(assistantWaitNotice, 8000L);
-        String previousRequest = destinationRequest;
-        PlaceCandidate pendingCandidate = conversation.state() == DestinationConversation.State.AWAITING_CONFIRMATION
-                ? conversation.candidate() : null;
-        List<AssistantDialogueMemory.Turn> priorTurns = dialogueMemory.snapshot();
+        GeminiLiveAssistantClient live = liveAssistant;
         try {
             assistantWorker.execute(() -> {
-                try {
-                    byte[] wav = recorder.stopAndGetWav();
-                    boolean capturedSignal = recorder.hasCapturedSignal();
-                    if (isCurrentDialogueInput(inputGeneration)) {
-                        finishingRecording.set(false);
-                        handler.post(() -> {
-                            if (isCurrentDialogueInput(inputGeneration) && microphoneButton != null)
-                                microphoneButton.setText("말하기");
-                        });
-                    }
-                    if (!isCurrentDialogueInput(inputGeneration)) return;
-                    if (!capturedSignal)
-                        throw new java.io.IOException("마이크에서 음성이 녹음되지 않았어요. 권한과 휴대폰 마이크 상태를 확인한 뒤 다시 눌러 주세요.");
-                    postConversation("음성을 받았어요. AI에게 전달하고 있어요.");
-                    GeminiAssistantClient client = beginAssistantRequest(inputGeneration);
-                    if (client == null) return;
-                    GeminiAssistantClient.VoiceUnderstanding turn;
-                    try {
-                        turn = client.understandAudio(previousRequest, pendingCandidate, wav, priorTurns);
-                    } finally {
-                        endAssistantRequest(client);
-                    }
-                    if (isCurrentDialogueInput(inputGeneration))
-                        handleTranscript(turn.transcript, inputGeneration, turn.confirmationIntent, turn.interpretation);
-                } catch (Exception e) {
-                    if (!isCurrentDialogueInput(inputGeneration)) return;
-                    String message = messageForAssistantError(e);
+                boolean capturedSignal = false;
+                String captureError = null;
+                try { capturedSignal = recorder.stopStreaming(); }
+                catch (Exception e) { captureError = e.getMessage(); }
+                if (live != null) live.endUserTurn();
+                liveVoiceCaptureActive = false;
+                finishingRecording.set(false);
+                if (!isCurrentDialogueInput(inputGeneration)) return;
+                if (!capturedSignal) {
+                    String message = captureError == null || captureError.trim().isEmpty()
+                            ? "목소리가 잘 들어오지 않았어요. 마이크를 누르고 조금 더 크게 말씀해 주세요."
+                            : messageForAssistantError(new java.io.IOException(captureError));
                     postConversation(message);
-                    speak(message);
-                } finally {
-                    waitingForAssistant.set(false);
-                    handler.removeCallbacks(assistantWaitNotice);
-                    if (isCurrentDialogueInput(inputGeneration)) finishingRecording.set(false);
+                } else {
+                    postConversation("AI가 바로 답하고 있어요.");
                 }
             });
         } catch (RejectedExecutionException e) {
-            waitingForAssistant.set(false);
-            handler.removeCallbacks(assistantWaitNotice);
+            liveVoiceCaptureActive = false;
             finishingRecording.set(false);
             recorder.cancelAsync();
-            sayAndShow("음성을 처리할 수 없습니다. 다시 시도해 주세요.");
+            if (live != null) live.endUserTurn();
+            sayAndShow("AI 대화를 마치지 못했어요. 다시 말씀해 주세요.");
         }
+    }
+
+    private void handleLiveFunctionCall(GeminiLiveAssistantClient live, String id, String name,
+                                        JSONObject args, long inputGeneration) {
+        if (live == null || id == null || id.trim().isEmpty()) return;
+        JSONObject result = new JSONObject();
+        try {
+            if (!isCurrentDialogueInput(inputGeneration)) {
+                result.put("ok", false).put("reason", "request-cancelled")
+                        .put("navigation_allowed", false).put("say", "새 요청으로 바뀌었어요.");
+                live.sendToolResponse(id, name, result);
+                return;
+            }
+            if ("search_places".equals(name)) {
+                String request = args.optString("request", "").trim();
+                String query = args.optString("query", "").trim();
+                String scope = args.optString("scope", "new");
+                String utterance = live.latestInputTranscript();
+                boolean refine = "refine".equalsIgnoreCase(scope) && activeDestinationTaskId > 0L;
+                String previousRequest = refine ? destinationRequest : "";
+                String resolvedRequest = NaverPlaceRelevance.resolveActiveRequest(previousRequest, utterance, request);
+                String resolvedQuery = NaverPlaceRelevance.resolveSearchQuery(
+                        previousRequest, utterance, resolvedRequest, query);
+                String issue = request.isEmpty() || query.isEmpty()
+                        ? "destination-required"
+                        : NaverPlaceRelevance.preflight(resolvedRequest, resolvedQuery, utterance, previousRequest);
+                if (!issue.isEmpty()) {
+                    result.put("ok", false).put("reason", issue).put("say", messageForUnverifiedPlace(issue));
+                    live.sendToolResponse(id, name, result);
+                    return;
+                }
+                long taskId;
+                if (refine) taskId = activeDestinationTaskId;
+                else {
+                    taskId = destinationTaskSequence.incrementAndGet();
+                    rejectedPlaces.clear();
+                }
+                destinationRequest = resolvedRequest;
+                activeDestinationTaskId = taskId;
+                conversation.beginSearch();
+                List<PlaceCandidate> fetched = new NaverPlaceSearchClient().search(
+                        resolvedQuery, settings.naverApiKeyId(), settings.naverApiKey());
+                List<PlaceCandidate> notRejected = rejectedPlaces.exclude(taskId, resolvedRequest, fetched);
+                NaverPlaceRelevance.Result filtered = NaverPlaceRelevance.filter(
+                        resolvedRequest, resolvedQuery, utterance, notRejected);
+                if (!isCurrentDialogueInput(inputGeneration)) {
+                    result.put("ok", false).put("reason", "request-cancelled").put("say", "새 요청으로 바뀌었어요.");
+                    live.sendToolResponse(id, name, result);
+                    return;
+                }
+                if (!filtered.accepted()) {
+                    liveVerifiedTaskId = taskId;
+                    result.put("ok", false).put("reason", filtered.rejectionReason)
+                            .put("say", messageForUnverifiedPlace(filtered.rejectionReason));
+                    live.sendToolResponse(id, name, result);
+                    return;
+                }
+                List<PlaceCandidate> verified = new ArrayList<>();
+                for (int sourceIndex : filtered.indexes) {
+                    if (sourceIndex < 0 || sourceIndex >= notRejected.size() || verified.size() >= 5) continue;
+                    PlaceCandidate place = notRejected.get(sourceIndex);
+                    verified.add(place);
+                }
+                liveVerifiedTaskId = taskId;
+                if (verified.isEmpty()) {
+                    result.put("ok", false).put("reason", "no-verified-candidate")
+                            .put("say", messageForUnverifiedPlace("no-verified-candidate"));
+                    live.sendToolResponse(id, name, result);
+                    return;
+                }
+                PlaceCandidate selected = verified.get(0);
+                String ask = conversation.confirm(selected);
+                result.put("ok", true).put("request", resolvedRequest)
+                        .put("candidate", new JSONObject().put("name", selected.name)
+                                .put("category", selected.category).put("address", selected.displayAddress()))
+                        .put("ask_user", ask).put("navigation_allowed", false)
+                        .put("instruction", "Ask whether this exact, highest-ranked verified candidate is the desired place. Wait for the user's next spoken answer before any other tool call.");
+                handler.post(() -> {
+                    if (isCurrentDialogueInput(inputGeneration)) showConversation(selected.confirmationDetails());
+                });
+                live.sendToolResponse(id, name, result);
+                return;
+            }
+
+            if ("confirm_destination".equals(name)) {
+                PlaceCandidate candidate = conversation.candidate();
+                String intent = args.optString("intent", "unclear");
+                String utterance = live.latestInputTranscript();
+                if (conversation.state() != DestinationConversation.State.AWAITING_CONFIRMATION
+                        || candidate == null || liveVerifiedTaskId != activeDestinationTaskId) {
+                    result.put("ok", false).put("status", "no-pending-candidate")
+                            .put("navigation_allowed", false).put("say", "확인할 장소가 없어요. 목적지를 다시 말씀해 주세요.");
+                } else {
+                    DestinationConversation.Reply reply = conversation.replyToConfirmation(utterance);
+                    if (reply == DestinationConversation.Reply.UNCLEAR)
+                        reply = conversation.applyAssistantConfirmation(intent, utterance);
+                    if (reply == DestinationConversation.Reply.YES) {
+                        liveRouteLaunchPending = true;
+                        result.put("ok", true).put("status", "confirmed").put("name", candidate.name)
+                                .put("navigation_allowed", true).put("say", "확인했어요. 대중교통 길찾기를 열게요.");
+                    } else if (reply == DestinationConversation.Reply.NO
+                            || reply == DestinationConversation.Reply.CORRECTION) {
+                        rejectedPlaces.reject(activeDestinationTaskId, destinationRequest, candidate);
+                        result.put("ok", true).put("status", reply == DestinationConversation.Reply.NO
+                                        ? "rejected" : "correction")
+                                .put("navigation_allowed", false)
+                                .put("say", "이 후보를 제외했어요. 같은 장소를 되묻지 말고 다른 조건을 확인하세요.");
+                    } else if (reply == DestinationConversation.Reply.CANCELLED
+                            || reply == DestinationConversation.Reply.ABORTED) {
+                        destinationRequest = "";
+                        activeDestinationTaskId = 0L;
+                        liveVerifiedTaskId = 0L;
+                        rejectedPlaces.clear();
+                        result.put("ok", true).put("status", "cancelled")
+                                .put("navigation_allowed", false).put("say", "목적지 찾기를 끝냈어요.");
+                    } else {
+                        result.put("ok", false).put("status", "unclear")
+                                .put("navigation_allowed", false).put("say", "길찾기는 시작하지 않았어요. 한 번만 짧게 확인해 주세요.");
+                    }
+                }
+                live.sendToolResponse(id, name, result);
+                return;
+            }
+
+            result.put("ok", false).put("reason", "unknown-tool").put("navigation_allowed", false);
+            live.sendToolResponse(id, name, result);
+        } catch (Exception e) {
+            try {
+                result.put("ok", false).put("reason", "local-operation-failed")
+                        .put("say", "장소를 처리하지 못했어요. 지역과 장소 종류를 함께 다시 말씀해 주세요.")
+                        .put("navigation_allowed", false);
+                live.sendToolResponse(id, name, result);
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void finishVoiceInput() {
+        if (liveVoiceCaptureActive) finishLiveVoiceInput();
+        else if (recording.get()) cancelVoiceInput();
     }
 
     private void cancelVoiceInput() {
         if (!recording.compareAndSet(true, false)) return;
+        boolean liveTurn = liveVoiceCaptureActive;
+        GeminiLiveAssistantClient live = liveAssistant;
+        liveVoiceCaptureActive = false;
         finishingRecording.set(true);
         handler.removeCallbacks(maxRecordingTime);
         handler.removeCallbacks(voiceLevelTick);
         recorder.stopCapture();
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("음성 입력을 취소했어요.");
-        recorder.cancelAsync(() -> handler.post(() -> finishingRecording.set(false)));
+        recorder.cancelAsync(() -> {
+            if (liveTurn && live != null) live.endUserTurn();
+            handler.post(() -> finishingRecording.set(false));
+        });
     }
 
     private long beginNewDialogueInput() {
@@ -1171,7 +1462,8 @@ public final class MainActivity extends Activity {
     private void sayAndShow(String spokenMessage, String visibleMessage) {
         dialogueMemory.addAssistant(spokenMessage);
         postConversation(visibleMessage);
-        speak(spokenMessage);
+        // Gemini Live speaks the answer itself; Android TTS here would duplicate the AI voice.
+        if (liveAssistant == null) speak(spokenMessage);
     }
 
     private void showPlaceConfirmation(PlaceCandidate candidate, String question) {

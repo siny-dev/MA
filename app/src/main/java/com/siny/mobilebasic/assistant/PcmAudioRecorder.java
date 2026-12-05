@@ -25,6 +25,11 @@ public final class PcmAudioRecorder {
     private volatile AudioCaptureDevice recorder;
     private Thread reader;
     private volatile IOException readFailure;
+    private volatile PcmChunkListener pcmChunkListener;
+    private int capturedPcmBytes;
+
+    /** Receives small raw PCM frames while capture is active, without waiting for finger-up. */
+    public interface PcmChunkListener { void onPcmChunk(byte[] pcm); }
 
     public PcmAudioRecorder() {
         this(new PlatformAudioCaptureFactory());
@@ -50,6 +55,10 @@ public final class PcmAudioRecorder {
     }
 
     public synchronized void start() throws IOException {
+        start(null);
+    }
+
+    public synchronized void start(PcmChunkListener listener) throws IOException {
         if (recording.get()) throw new IOException("이미 음성을 듣고 있어요.");
         if (reader != null && reader.isAlive())
             throw new IOException("이전 음성 입력을 정리하고 있어요. 잠시 뒤 다시 눌러 주세요.");
@@ -66,6 +75,8 @@ public final class PcmAudioRecorder {
             synchronized (pcm) { pcm.reset(); }
             signalMeter.reset();
             readFailure = null;
+            capturedPcmBytes = 0;
+            pcmChunkListener = listener;
             candidate.start();
 
             // Publish a live, started device only after startRecording succeeded.
@@ -89,6 +100,7 @@ public final class PcmAudioRecorder {
 
     private void cleanupFailedStart(AudioCaptureDevice candidate) {
         recording.set(false);
+        pcmChunkListener = null;
         reader = null;
         recorder = null;
         releaseQuietly(candidate);
@@ -117,20 +129,43 @@ public final class PcmAudioRecorder {
                 continue;
             }
             signalMeter.accept(buffer, count);
+            byte[] frame;
             synchronized (pcm) {
-                int remaining = maxBytes - pcm.size();
+                int remaining = maxBytes - capturedPcmBytes;
                 int accepted = Math.min(count, Math.max(0, remaining / 2));
+                frame = new byte[accepted * 2];
                 for (int i = 0; i < accepted; i++) {
                     int sample = buffer[i];
-                    pcm.write(sample & 0xff);
-                    pcm.write((sample >>> 8) & 0xff);
+                    frame[i * 2] = (byte) (sample & 0xff);
+                    frame[i * 2 + 1] = (byte) ((sample >>> 8) & 0xff);
                 }
+                if (pcmChunkListener == null) pcm.write(frame, 0, frame.length);
+                capturedPcmBytes += frame.length;
                 if (accepted < count) break;
+            }
+            PcmChunkListener listener = pcmChunkListener;
+            if (listener != null && frame.length > 0) {
+                try { listener.onPcmChunk(frame); }
+                catch (RuntimeException e) {
+                    readFailure = new IOException("실시간 음성 전송을 시작하지 못했습니다.", e);
+                    break;
+                }
             }
         }
     }
 
     public synchronized byte[] stopAndGetWav() throws IOException {
+        return wav(stopAndCollectPcm());
+    }
+
+    /** Stops a live stream and releases the microphone without building or retaining a WAV payload. */
+    public synchronized boolean stopStreaming() throws IOException {
+        stopAndCollectPcm();
+        return signalMeter.hasSignal();
+    }
+
+    private byte[] stopAndCollectPcm() throws IOException {
+        boolean streaming = pcmChunkListener != null;
         AudioCaptureDevice active = recorder;
         Thread activeReader = reader;
         if (active == null) throw new IOException("녹음이 시작되지 않았어요. 마이크를 다시 눌러 주세요.");
@@ -157,15 +192,16 @@ public final class PcmAudioRecorder {
             if (readFailure != null) throw readFailure;
             byte[] audio;
             synchronized (pcm) { audio = pcm.toByteArray(); }
-            if (audio.length < MIN_AUDIO_BYTES)
+            if (!streaming && audio.length < MIN_AUDIO_BYTES)
                 throw new IOException("말씀이 너무 짧거나 녹음되지 않았어요. 마이크를 누른 채 조금 더 길게 말씀해 주세요.");
-            return wav(audio);
+            return audio;
         } finally {
             if (!stopped) stopQuietly(active);
             if (!released) releaseQuietly(active);
             if (recorder == active) recorder = null;
             if (reader == activeReader && (activeReader == null || !activeReader.isAlive())) reader = null;
             recording.set(false);
+            pcmChunkListener = null;
         }
     }
 

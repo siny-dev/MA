@@ -1,13 +1,19 @@
 package com.siny.mobilebasic.modules;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.os.Build;
 import android.os.Bundle;
 
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.siny.mobilebasic.AppIdentity;
+import com.siny.mobilebasic.MainActivity;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -44,5 +50,29 @@ public final class AutoUpdateInstallIntegrationTest {
                 stagedVersion, settings.pendingUpdateVersionCode());
         assertTrue("The installed MA package has no launcher intent after staging.",
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName()) != null);
+    }
+
+    @Test public void successfulInstallerCallbackOpensMainActivityAndClearsVerifiedUpdate() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        SecureSettings settings = new SecureSettings(context, AppIdentity.APP_ID);
+        assumeTrue("Refusing to overwrite an existing pending package.", settings.pendingUpdatePath().isEmpty());
+        PackageInfo installed = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+        long installedCode = Build.VERSION.SDK_INT >= 28 ? installed.getLongVersionCode() : installed.versionCode;
+        int sessionId = 7241;
+        settings.setPendingUpdate("unused-installer-callback-test.apk", installedCode,
+                "callback-test", false);
+        settings.markPendingUpdateInstallAttempted(sessionId);
+        Intent callback = new Intent(context, MainActivity.class)
+                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS);
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(callback)) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertTrue("The successful update callback should clear its verified staged state.",
+                    settings.pendingUpdatePath().isEmpty());
+            scenario.onActivity(activity -> assertFalse(activity.isFinishing()));
+        } finally {
+            settings.clearPendingUpdate();
+        }
     }
 }

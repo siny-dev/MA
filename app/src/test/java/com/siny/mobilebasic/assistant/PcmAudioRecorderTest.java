@@ -70,6 +70,29 @@ public final class PcmAudioRecorderTest {
         assertTrue(quickReply.released);
     }
 
+    @Test public void liveAudioChunksAreSentBeforeFingerUpWithoutBuildingWav() throws Exception {
+        FakeCaptureDevice speech = new FakeCaptureDevice(speechSamples(4096), false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) { return speech; }
+        });
+        CountDownLatch firstChunk = new CountDownLatch(1);
+        AtomicInteger sentBytes = new AtomicInteger();
+
+        recorder.start(chunk -> {
+            sentBytes.addAndGet(chunk.length);
+            firstChunk.countDown();
+        });
+
+        assertTrue("microphone PCM should reach the live session while the press is still held",
+                firstChunk.await(1, TimeUnit.SECONDS));
+        assertTrue(recorder.hasCapturedSignal());
+        assertTrue("streaming mode must not also retain an upload recording", recorder.stopStreaming());
+        assertTrue("live stream should receive raw PCM instead of waiting for a completed recording",
+                sentBytes.get() > 0);
+        assertTrue("stream completion must release the microphone", speech.released);
+    }
+
     @Test public void silentFirstAttemptDoesNotPreventTheNextSpokenAttempt() throws Exception {
         AtomicInteger creates = new AtomicInteger();
         FakeCaptureDevice silent = new FakeCaptureDevice(new short[8192], false);

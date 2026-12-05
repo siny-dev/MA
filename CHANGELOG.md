@@ -1,5 +1,14 @@
 ## 1.0.065 (2026-12-05)
 
+## 1.0.066 development (2026-12-05)
+
+- Send PackageInstaller's result directly to MA's launcher Activity instead of routing through an Activity trampoline, so Android can reopen MA after the update completes.
+- Verify the installed version with bounded retries before clearing the staged package; keep the verified package retryable if PackageManager updates its version report late.
+- Add Android 14 instrumentation coverage for opening MA from a successful installer callback.
+- Add Gemini Live audio conversation support using streamed microphone PCM and direct spoken model replies; remove the extra place-selection round trip before the spoken destination confirmation.
+
+## 1.0.065 development (2026-12-05)
+
 - After Android verifies an AutoUpdate installation, reopen MA automatically without requiring the user to launch it again.
 - Forward Android's own pending-install confirmation when the device requires it; keep the verified package and install session available until the system confirms success.
 - Add regression coverage ensuring MA only reopens after PackageManager confirms the requested version was installed.

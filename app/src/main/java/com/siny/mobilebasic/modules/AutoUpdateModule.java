@@ -339,7 +339,12 @@ public final class AutoUpdateModule {
                     try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
                         byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                     }
-                    Intent resultIntent=new Intent(context,UpdateStatusActivity.class).setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT).putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
+                    // Target the launcher Activity directly. A trampoline Activity that starts
+                    // MainActivity after the PackageInstaller callback can be blocked by Android's
+                    // background-activity launch rules, leaving MA closed after a successful update.
+                    Intent resultIntent=new Intent(context,com.siny.mobilebasic.MainActivity.class)
+                            .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
                     PendingIntent callback=PendingIntent.getActivity(context,sessionId,resultIntent,flags);
                     // PackageInstaller refuses commit while any write stream remains open.
