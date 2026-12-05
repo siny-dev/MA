@@ -6,6 +6,7 @@
 - Verify the installed version with bounded retries before clearing the staged package; keep the verified package retryable if PackageManager updates its version report late.
 - Add Android 14 instrumentation coverage for opening MA from a successful installer callback.
 - Add Gemini Live audio conversation support using streamed microphone PCM and direct spoken model replies; remove the extra place-selection round trip before the spoken destination confirmation.
+- Set install versionCode to 1114, above the current GitHub stable feed's 1113.
 
 ## 1.0.065 development (2026-12-05)
 
