@@ -1,3 +1,9 @@
+## 1.0.065 (2026-12-05)
+
+- After Android verifies an AutoUpdate installation, reopen MA automatically without requiring the user to launch it again.
+- Forward Android's own pending-install confirmation when the device requires it; keep the verified package and install session available until the system confirms success.
+- Add regression coverage ensuring MA only reopens after PackageManager confirms the requested version was installed.
+
 ## 1.0.064 development (2026-12-05)
 
 - Accept short but voiced replies such as an elderly user's brief “네”: reduce the minimum recorded PCM duration from 250 ms to 100 ms while retaining the sustained-signal filter that rejects taps and clicks.

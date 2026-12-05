@@ -334,6 +334,15 @@ public final class AutoUpdateBaseFeedTest {
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1036, 1036));
         assertTrue("A version newer than the pending one also confirms installation.",
                 UpdateStatusActivity.shouldClearAfterVerifiedInstall(1037, 1036));
+        assertFalse("The app must not relaunch on a failed or unverified install.",
+                UpdateStatusActivity.shouldRelaunchAfterVerifiedInstall(
+                        android.content.pm.PackageInstaller.STATUS_SUCCESS, 1027, 1036));
+        assertFalse("An installer failure must never relaunch the app as if it were updated.",
+                UpdateStatusActivity.shouldRelaunchAfterVerifiedInstall(
+                        android.content.pm.PackageInstaller.STATUS_FAILURE, 1036, 1036));
+        assertTrue("A verified update should automatically reopen MA.",
+                UpdateStatusActivity.shouldRelaunchAfterVerifiedInstall(
+                        android.content.pm.PackageInstaller.STATUS_SUCCESS, 1036, 1036));
         assertTrue("User cancellation must remain distinguishable from a transient installer error.",
                 UpdateStatusActivity.isTerminalInstallerFailure(
                         android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED));
