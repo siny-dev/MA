@@ -3,7 +3,7 @@
 - Accept short but voiced replies such as an elderly user's brief “네”: reduce the minimum recorded PCM duration from 250 ms to 100 ms while retaining the sustained-signal filter that rejects taps and clicks.
 - Add a 120 ms spoken-reply regression test to ensure short confirmations survive recording finalization.
 - Make ordinary Android builds read their default version name and code from version.json so the test build matches the release baseline.
-- Advance the local development baseline to 1.0.064/versionCode 1091.
+- Advance the local development baseline to 1.0.064/versionCode 1101, above the highest existing rollback install code.
 
 ## 1.0.063 development (2026-12-04)
 
