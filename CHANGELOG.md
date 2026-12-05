@@ -5,6 +5,7 @@
 - Send PackageInstaller's result directly to MA's launcher Activity instead of routing through an Activity trampoline, so Android can reopen MA after the update completes.
 - Verify the installed version with bounded retries before clearing the staged package; keep the verified package retryable if PackageManager updates its version report late.
 - Add Android 14 instrumentation coverage for opening MA from a successful installer callback.
+- Keep the AVD promotion gate compatible with the expanded instrumentation suite by accepting any nonzero successful test count instead of hard-coding one test.
 - Add Gemini Live audio conversation support using streamed microphone PCM and direct spoken model replies; remove the extra place-selection round trip before the spoken destination confirmation.
 - Set install versionCode to 1114, above the current GitHub stable feed's 1113.
 

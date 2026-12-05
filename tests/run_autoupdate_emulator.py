@@ -210,7 +210,10 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=90,
     )
-    if instrumentation.returncode != 0 or "OK (1 test)" not in instrumentation.stdout:
+    # Keep this count-agnostic: adding a focused callback test must not make
+    # the full launcher-to-install gate fail after Android reports all tests OK.
+    if (instrumentation.returncode != 0
+            or not re.search(r"(?m)^OK \([1-9][0-9]* tests?\)$", instrumentation.stdout)):
         raise RuntimeError("Direct AVD instrumentation did not stage a verified package:\n"
                            + instrumentation.stdout + "\n" + instrumentation.stderr)
     if not subprocess.run(adb_command("shell", "pm", "path", PACKAGE), check=False,
