@@ -18,11 +18,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.siny.mobilebasic.modules.SecureSettings;
+import com.siny.mobilebasic.assistant.GeminiAssistantClient;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class MainActivityProductFlowTest {
@@ -117,12 +119,13 @@ public final class MainActivityProductFlowTest {
             TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
             assertNotNull("held microphone control should be visible", microphone);
             dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            SystemClock.sleep(700L); // A senior speaker keeps the button pressed for a full short phrase.
             instrumentation.waitForIdleSync();
 
             assertEquals("microphone should visibly enter its held-recording state", "듣는 중…",
                     microphone.getText().toString());
             String status = conversationStatus(activity);
-            assertTrue("held microphone should not look inactive; status=" + status,
+            assertTrue("the held button should continue listening until finger-up; status=" + status,
                     status.contains("듣고 있어요") || status.contains("음성이 들어오고 있어요"));
 
             dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_UP);
@@ -131,6 +134,14 @@ public final class MainActivityProductFlowTest {
                     microphone.getText().toString());
             assertTrue("release should leave listening state and move to processing or a clear input error",
                     !conversationStatus(activity).contains("누른 채 가까이 말씀해 주세요."));
+
+            waitForMicFinalization(activity, 3000L);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+            assertEquals("a short or silent first press must not prevent the next attempt", "듣는 중…",
+                    microphone.getText().toString());
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            instrumentation.waitForIdleSync();
         } finally {
             if (activity != null) activity.finish();
             SharedPreferences.Editor restore = preferences.edit();
@@ -139,6 +150,185 @@ public final class MainActivityProductFlowTest {
                 else restore.remove(credentialKeys[i]);
             }
             assertTrue("instrumentation must restore the original API settings", restore.commit());
+        }
+    }
+
+    @Test public void aNewHeldPressCancelsASlowPreviousAiRequestAndStartsRecording() throws Exception {
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        android.content.Context context = instrumentation.getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
+        String[] credentialKeys = {
+                "ma_clova_studio_api_key_gcm",
+                "ma_naver_api_key_id_gcm",
+                "ma_naver_api_key_gcm"
+        };
+        String[] savedValues = new String[credentialKeys.length];
+        boolean[] hadSavedValues = new boolean[credentialKeys.length];
+        for (int i = 0; i < credentialKeys.length; i++) {
+            hadSavedValues[i] = preferences.contains(credentialKeys[i]);
+            savedValues[i] = preferences.getString(credentialKeys[i], null);
+        }
+        instrumentation.getUiAutomation().grantRuntimePermission(context.getPackageName(),
+                Manifest.permission.RECORD_AUDIO);
+        Activity activity = null;
+        try {
+            new SecureSettings(context, AppIdentity.APP_ID)
+                    .saveAssistant("fake-test-key", "fake-client-id", "fake-client-secret");
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            assertNotNull("MA launch activity must be registered", launch);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity = instrumentation.startActivitySync(launch);
+            instrumentation.waitForIdleSync();
+
+            Field activeClientField = MainActivity.class.getDeclaredField("activeAssistantClient");
+            activeClientField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            AtomicReference<GeminiAssistantClient> activeClient =
+                    (AtomicReference<GeminiAssistantClient>) activeClientField.get(activity);
+            activeClient.set(new GeminiAssistantClient("simulated-slow-request"));
+
+            TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
+            assertNotNull("held microphone control should be visible", microphone);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+
+            assertEquals("a slow previous AI response must not block a new held recording", "듣는 중…",
+                    microphone.getText().toString());
+            assertTrue("the newer request should show that it is listening",
+                    conversationStatus(activity).contains("듣고 있어요"));
+
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            instrumentation.waitForIdleSync();
+            assertTrue("a system-cancelled touch must be treated as finger-up, not silently dropped",
+                    !conversationStatus(activity).contains("음성 입력을 취소했어요."));
+            assertTrue("the forced finger-up should leave the recording state",
+                    !microphone.getText().toString().contains("듣는 중"));
+        } finally {
+            if (activity != null) activity.finish();
+            SharedPreferences.Editor restore = preferences.edit();
+            for (int i = 0; i < credentialKeys.length; i++) {
+                if (hadSavedValues[i]) restore.putString(credentialKeys[i], savedValues[i]);
+                else restore.remove(credentialKeys[i]);
+            }
+            assertTrue("instrumentation must restore the original API settings", restore.commit());
+        }
+    }
+
+    @Test public void aQuickRetapDuringMicrophoneCleanupShowsFeedbackThenRecovers() throws Exception {
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        android.content.Context context = instrumentation.getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
+        String[] credentialKeys = {
+                "ma_clova_studio_api_key_gcm",
+                "ma_naver_api_key_id_gcm",
+                "ma_naver_api_key_gcm"
+        };
+        String[] savedValues = new String[credentialKeys.length];
+        boolean[] hadSavedValues = new boolean[credentialKeys.length];
+        for (int i = 0; i < credentialKeys.length; i++) {
+            hadSavedValues[i] = preferences.contains(credentialKeys[i]);
+            savedValues[i] = preferences.getString(credentialKeys[i], null);
+        }
+        instrumentation.getUiAutomation().grantRuntimePermission(context.getPackageName(),
+                Manifest.permission.RECORD_AUDIO);
+        Activity activity = null;
+        try {
+            new SecureSettings(context, AppIdentity.APP_ID)
+                    .saveAssistant("fake-test-key", "fake-client-id", "fake-client-secret");
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            assertNotNull("MA launch activity must be registered", launch);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity = instrumentation.startActivitySync(launch);
+            instrumentation.waitForIdleSync();
+
+            Field finalizingField = MainActivity.class.getDeclaredField("finishingRecording");
+            finalizingField.setAccessible(true);
+            java.util.concurrent.atomic.AtomicBoolean finalizing =
+                    (java.util.concurrent.atomic.AtomicBoolean) finalizingField.get(activity);
+            finalizing.set(true); // Simulate a second tap while a slow AudioRecord cleanup is still running.
+
+            TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
+            assertNotNull("held microphone control should be visible", microphone);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+            assertEquals("a quick retap should explain that the microphone is still preparing", "준비 중…",
+                    microphone.getText().toString());
+            assertTrue("the user should get feedback instead of a silent ignored tap",
+                    conversationStatus(activity).contains("마이크를 정리하고 있어요"));
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_UP);
+
+            finalizing.set(false);
+            instrumentation.runOnMainSync(() -> microphone.setText("말하기"));
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+            assertEquals("the next press should recover as soon as cleanup finishes", "듣는 중…",
+                    microphone.getText().toString());
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            waitForMicFinalization(activity, 3000L);
+        } finally {
+            if (activity != null) activity.finish();
+            SharedPreferences.Editor restore = preferences.edit();
+            for (int i = 0; i < credentialKeys.length; i++) {
+                if (hadSavedValues[i]) restore.putString(credentialKeys[i], savedValues[i]);
+                else restore.remove(credentialKeys[i]);
+            }
+            assertTrue("instrumentation must restore the user's original API settings", restore.commit());
+        }
+    }
+
+    @Test public void backgroundInterruptionDuringHoldReleasesTheMicForTheNextAttempt() throws Exception {
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        android.content.Context context = instrumentation.getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
+        String[] credentialKeys = {
+                "ma_clova_studio_api_key_gcm",
+                "ma_naver_api_key_id_gcm",
+                "ma_naver_api_key_gcm"
+        };
+        String[] savedValues = new String[credentialKeys.length];
+        boolean[] hadSavedValues = new boolean[credentialKeys.length];
+        for (int i = 0; i < credentialKeys.length; i++) {
+            hadSavedValues[i] = preferences.contains(credentialKeys[i]);
+            savedValues[i] = preferences.getString(credentialKeys[i], null);
+        }
+        instrumentation.getUiAutomation().grantRuntimePermission(context.getPackageName(),
+                Manifest.permission.RECORD_AUDIO);
+        Activity activity = null;
+        try {
+            new SecureSettings(context, AppIdentity.APP_ID)
+                    .saveAssistant("fake-test-key", "fake-client-id", "fake-client-secret");
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            assertNotNull("MA launch activity must be registered", launch);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity = instrumentation.startActivitySync(launch);
+            instrumentation.waitForIdleSync();
+
+            TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
+            assertNotNull("held microphone control should be visible", microphone);
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            SystemClock.sleep(350L);
+            Activity runningActivity = activity;
+            instrumentation.runOnMainSync(() -> instrumentation.callActivityOnPause(runningActivity));
+            waitForMicFinalization(activity, 3000L);
+            assertEquals("leaving the app mid-utterance must release the hold control", "말하기",
+                    microphone.getText().toString());
+
+            instrumentation.runOnMainSync(() -> instrumentation.callActivityOnResume(runningActivity));
+            instrumentation.waitForIdleSync();
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_DOWN);
+            instrumentation.waitForIdleSync();
+            assertEquals("the user should be able to begin again after returning", "듣는 중…",
+                    microphone.getText().toString());
+            dispatchTouch(instrumentation, microphone, MotionEvent.ACTION_CANCEL);
+            waitForMicFinalization(activity, 3000L);
+        } finally {
+            if (activity != null) activity.finish();
+            SharedPreferences.Editor restore = preferences.edit();
+            for (int i = 0; i < credentialKeys.length; i++) {
+                if (hadSavedValues[i]) restore.putString(credentialKeys[i], savedValues[i]);
+                else restore.remove(credentialKeys[i]);
+            }
+            assertTrue("instrumentation must restore the user's original API settings", restore.commit());
         }
     }
 
@@ -174,5 +364,15 @@ public final class MainActivityProductFlowTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("conversation status should be available to the product flow test", e);
         }
+    }
+
+    private static void waitForMicFinalization(Activity activity, long timeoutMillis) throws Exception {
+        Field field = MainActivity.class.getDeclaredField("finishingRecording");
+        field.setAccessible(true);
+        java.util.concurrent.atomic.AtomicBoolean finalizing =
+                (java.util.concurrent.atomic.AtomicBoolean) field.get(activity);
+        long deadline = SystemClock.uptimeMillis() + timeoutMillis;
+        while (finalizing.get() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(25L);
+        assertTrue("microphone cleanup should finish independently of a slow Gemini response", !finalizing.get());
     }
 }

@@ -242,8 +242,9 @@ class MobileReleaseTests(unittest.TestCase):
         if app_config["app_id"] == "ma-3c44c3e1b8":
             self.assertEqual(64, len(app_config["signing_certificate_sha256"]))
         self.assertFalse((root / "updates/stable.json").exists())
-        self.assertIn("System.getenv('APP_VERSION_CODE') ?: '" + str(version["version_code"]) + "'", gradle)
-        self.assertIn("System.getenv('APP_VERSION_NAME') ?: '" + version["version"] + "'", gradle)
+        self.assertIn("new JsonSlurper().parse(rootProject.file('version.json'))", gradle)
+        self.assertIn("System.getenv('APP_VERSION_CODE') ?: appVersionMetadata.version_code", gradle)
+        self.assertIn("System.getenv('APP_VERSION_NAME') ?: appVersionMetadata.version", gradle)
 
     def test_version_and_tag_are_stable_and_safe(self):
         self.assertEqual("candidate-v1.2.0-42", release.candidate_tag("1.2.0", 42))

@@ -26,6 +26,11 @@ public final class AndroidAudioCaptureInstrumentationTest {
 
             byte[] secondCapture = captureHalfSecond(recorder);
             assertWav(secondCapture);
+
+            for (int attempt = 3; attempt <= 8; attempt++) {
+                byte[] repeatedCapture = captureHalfSecond(recorder);
+                assertWav(repeatedCapture);
+            }
         } finally {
             recorder.cancel();
         }

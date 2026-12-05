@@ -67,6 +67,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** MA voice assistant with shared AutoUpdate and AutoSync modules. */
 public final class MainActivity extends Activity {
@@ -110,6 +111,8 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private final AtomicBoolean finishingRecording = new AtomicBoolean(false);
     private final AtomicLong dialogueInputGeneration = new AtomicLong();
+    private final Object assistantRequestLock = new Object();
+    private final AtomicReference<GeminiAssistantClient> activeAssistantClient = new AtomicReference<>();
     private final AtomicLong destinationTaskSequence = new AtomicLong();
     private volatile long activeDialogueInputGeneration;
     private volatile long activeDestinationTaskId;
@@ -194,6 +197,7 @@ public final class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         // AudioRecord.stop()/release can wait for a blocking read; never do that on the UI thread.
         recorder.cancelAsync();
+        cancelActiveAssistantRequest();
         dialogueMemory.clear();
         stopSpeechPlayback();
         if (speech != null) {
@@ -282,11 +286,10 @@ public final class MainActivity extends Activity {
                 return true;
             }
             if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                if (event.getAction() == MotionEvent.ACTION_CANCEL) cancelVoiceInput();
-                else {
-                    finishVoiceInput();
-                    view.performClick();
-                }
+                // ACTION_CANCEL is still a forced finger-up for a held-to-talk gesture.
+                // Submit what was captured instead of silently discarding a senior user's utterance.
+                finishVoiceInput();
+                if (event.getAction() == MotionEvent.ACTION_UP) view.performClick();
                 return true;
             }
             return true;
@@ -640,7 +643,12 @@ public final class MainActivity extends Activity {
 
     private void startVoiceInput() {
         cancelSpeechOutput();
-        if (recording.get() || finishingRecording.get()) return;
+        if (recording.get()) return;
+        if (finishingRecording.get()) {
+            if (microphoneButton != null) microphoneButton.setText("준비 중…");
+            showConversation("마이크를 정리하고 있어요. 잠깐 뒤 다시 눌러 주세요.");
+            return;
+        }
         // A new spoken request takes priority over a slow answer for the previous one.
         destinationFlowGuard.invalidateIf(
                 () -> conversation.state() == DestinationConversation.State.SEARCHING,
@@ -670,10 +678,9 @@ public final class MainActivity extends Activity {
             showConversation("마이크 권한을 허용한 뒤 말하기 버튼을 다시 눌러 주세요.");
             return;
         }
+        activeDialogueInputGeneration = beginNewDialogueInput();
         try {
-            finishingRecording.set(false);
             recorder.start();
-            activeDialogueInputGeneration = dialogueInputGeneration.incrementAndGet();
             recording.set(true);
             microphoneButton.setText("듣는 중…");
             showConversation("듣고 있어요. 마이크를 누른 채 가까이 말씀해 주세요.");
@@ -684,7 +691,13 @@ public final class MainActivity extends Activity {
         } catch (Exception e) {
             recording.set(false);
             handler.removeCallbacks(voiceLevelTick);
-            recorder.cancelAsync();
+            long failedInputGeneration = activeDialogueInputGeneration;
+            finishingRecording.set(true);
+            recorder.cancelAsync(() -> handler.post(() -> {
+                if (!isCurrentDialogueInput(failedInputGeneration)) return;
+                finishingRecording.set(false);
+                if (microphoneButton != null) microphoneButton.setText("말하기");
+            }));
             String message = e.getMessage() == null ? "마이크를 시작하지 못했습니다." : e.getMessage();
             showConversation(message);
             speak(message);
@@ -716,11 +729,26 @@ public final class MainActivity extends Activity {
             assistantWorker.execute(() -> {
                 try {
                     byte[] wav = recorder.stopAndGetWav();
-                    if (!recorder.hasCapturedSignal())
+                    boolean capturedSignal = recorder.hasCapturedSignal();
+                    if (isCurrentDialogueInput(inputGeneration)) {
+                        finishingRecording.set(false);
+                        handler.post(() -> {
+                            if (isCurrentDialogueInput(inputGeneration) && microphoneButton != null)
+                                microphoneButton.setText("말하기");
+                        });
+                    }
+                    if (!isCurrentDialogueInput(inputGeneration)) return;
+                    if (!capturedSignal)
                         throw new java.io.IOException("마이크에서 음성이 녹음되지 않았어요. 권한과 휴대폰 마이크 상태를 확인한 뒤 다시 눌러 주세요.");
                     postConversation("음성을 받았어요. AI에게 전달하고 있어요.");
-                    GeminiAssistantClient.VoiceUnderstanding turn = new GeminiAssistantClient(
-                            settings.geminiApiKey()).understandAudio(previousRequest, pendingCandidate, wav, priorTurns);
+                    GeminiAssistantClient client = beginAssistantRequest(inputGeneration);
+                    if (client == null) return;
+                    GeminiAssistantClient.VoiceUnderstanding turn;
+                    try {
+                        turn = client.understandAudio(previousRequest, pendingCandidate, wav, priorTurns);
+                    } finally {
+                        endAssistantRequest(client);
+                    }
                     if (isCurrentDialogueInput(inputGeneration))
                         handleTranscript(turn.transcript, inputGeneration, turn.confirmationIntent, turn.interpretation);
                 } catch (Exception e) {
@@ -731,7 +759,7 @@ public final class MainActivity extends Activity {
                 } finally {
                     waitingForAssistant.set(false);
                     handler.removeCallbacks(assistantWaitNotice);
-                    finishingRecording.set(false);
+                    if (isCurrentDialogueInput(inputGeneration)) finishingRecording.set(false);
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -752,6 +780,40 @@ public final class MainActivity extends Activity {
         if (microphoneButton != null) microphoneButton.setText("말하기");
         showConversation("음성 입력을 취소했어요.");
         recorder.cancelAsync(() -> handler.post(() -> finishingRecording.set(false)));
+    }
+
+    private long beginNewDialogueInput() {
+        GeminiAssistantClient previous;
+        long generation;
+        synchronized (assistantRequestLock) {
+            generation = dialogueInputGeneration.incrementAndGet();
+            previous = activeAssistantClient.getAndSet(null);
+        }
+        if (previous != null) previous.cancel();
+        return generation;
+    }
+
+    private GeminiAssistantClient beginAssistantRequest(long inputGeneration) {
+        GeminiAssistantClient client = new GeminiAssistantClient(settings.geminiApiKey());
+        GeminiAssistantClient previous;
+        synchronized (assistantRequestLock) {
+            if (inputGeneration != dialogueInputGeneration.get() || isFinishing() || isDestroyed()) return null;
+            previous = activeAssistantClient.getAndSet(client);
+        }
+        if (previous != null && previous != client) previous.cancel();
+        return client;
+    }
+
+    private void endAssistantRequest(GeminiAssistantClient client) {
+        if (client != null) activeAssistantClient.compareAndSet(client, null);
+    }
+
+    private void cancelActiveAssistantRequest() {
+        GeminiAssistantClient active;
+        synchronized (assistantRequestLock) {
+            active = activeAssistantClient.getAndSet(null);
+        }
+        if (active != null) active.cancel();
     }
 
     private void handleTranscript(String transcript, long inputGeneration) {
@@ -793,8 +855,14 @@ public final class MainActivity extends Activity {
                 } else {
                 PlaceCandidate pending = candidateBeingConfirmed;
                 try {
-                    String intent = new GeminiAssistantClient(settings.geminiApiKey())
-                                .classifyConfirmation(destinationRequest, pending, transcript, priorTurns);
+                    GeminiAssistantClient client = beginAssistantRequest(inputGeneration);
+                    if (client == null) return;
+                    String intent;
+                    try {
+                        intent = client.classifyConfirmation(destinationRequest, pending, transcript, priorTurns);
+                    } finally {
+                        endAssistantRequest(client);
+                    }
                         if (!isCurrentDialogueInput(inputGeneration)) return;
                         reply = conversation.applyAssistantConfirmation(intent, transcript);
                 } catch (Exception e) {
@@ -876,8 +944,9 @@ public final class MainActivity extends Activity {
         postConversation("말씀하신 뜻과 장소를 확인하고 있어요.");
         try {
             assistantWorker.execute(() -> {
+                GeminiAssistantClient gemini = beginAssistantRequest(inputGeneration);
+                if (gemini == null) return;
                 try {
-                    GeminiAssistantClient gemini = new GeminiAssistantClient(settings.geminiApiKey());
                     GeminiAssistantClient.Interpretation interpreted = audioInterpretation == null
                             ? gemini.interpret(context, utterance, priorTurns) : audioInterpretation;
                     String flowContext = "new".equals(interpreted.requestAction) ? "" : context;
@@ -960,6 +1029,8 @@ public final class MainActivity extends Activity {
                         conversation.reset();
                         sayAndShow(message);
                     });
+                } finally {
+                    endAssistantRequest(gemini);
                 }
             });
         } catch (RejectedExecutionException e) {

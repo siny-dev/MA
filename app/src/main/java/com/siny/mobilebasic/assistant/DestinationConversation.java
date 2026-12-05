@@ -85,6 +85,9 @@ public final class DestinationConversation {
         if (state != State.AWAITING_CONFIRMATION) return Reply.UNCLEAR;
         String value = normalize(spoken);
         if (value.isEmpty()) return unclear();
+        // A user asking “맞아요?” or “거기가 맞나요?” has not approved the route.
+        // Keep the candidate pending so an intent-model false positive cannot launch navigation.
+        if (isQuestionLike(spoken)) return unclear();
         if (isExactPositive(value)) return Reply.YES;
         if (isExplicitStop(value)) {
             clearToIdle();
@@ -112,7 +115,8 @@ public final class DestinationConversation {
         if (state != State.AWAITING_CONFIRMATION) return Reply.UNCLEAR;
         String value = intent == null ? "" : intent.trim().toLowerCase(Locale.ROOT);
         if (value.equals("yes")) {
-            if (blocksAssistantAcceptance(latestUserUtterance)) return Reply.UNCLEAR;
+            if (blocksAssistantAcceptance(latestUserUtterance)
+                    || !hasClearAffirmativeEvidence(latestUserUtterance)) return Reply.UNCLEAR;
             unclearConfirmationCount = 0;
             return Reply.YES;
         }
@@ -135,8 +139,56 @@ public final class DestinationConversation {
 
     public static boolean blocksAssistantAcceptance(String spoken) {
         String value = normalize(spoken);
-        return value.contains("아니") || value.contains("아닙") || hasCorrection(value)
-                || value.contains("틀렸") || value.contains("잘못");
+        return isQuestionLike(spoken) || value.contains("아니") || value.contains("아닙") || hasCorrection(value)
+                || value.contains("틀렸") || value.contains("잘못") || isHesitation(value);
+    }
+
+    private static boolean isQuestionLike(String spoken) {
+        if (spoken == null) return false;
+        String trimmed = spoken.trim();
+        if (trimmed.endsWith("?") || trimmed.endsWith("？")) return true;
+        String value = normalize(trimmed);
+        return value.endsWith("맞나요") || value.endsWith("맞습니까") || value.endsWith("맞는건가요")
+                || value.endsWith("맞는건가") || value.endsWith("맞는곳인가요") || value.endsWith("맞는곳인가")
+                || value.endsWith("맞는거예요") || value.endsWith("맞는거야") || value.endsWith("맞는거죠")
+                || value.endsWith("맞는거지") || value.endsWith("맞는건지") || value.endsWith("맞지요")
+                || value.endsWith("맞지") || value.endsWith("맞죠") || value.endsWith("맞을까요")
+                || value.endsWith("맞을까") || value.endsWith("그런가요") || value.endsWith("그런가")
+                || value.endsWith("갈까요") || value.endsWith("가도될까요") || value.endsWith("까요")
+                || value.endsWith("할까") || value.endsWith("될까") || value.contains("맞는지");
+    }
+
+    private static boolean isHesitation(String value) {
+        return value.contains("모르겠") || value.contains("모르겠어") || value.contains("글쎄")
+                || value.contains("잠깐") || value.contains("기다려") || value.contains("나중에")
+                || value.contains("이따가") || value.contains("조금만") || value.equals("음")
+                || value.contains("다시말해") || value.contains("다시한번");
+    }
+
+    /** A model's YES is advisory: the heard words still need a clear acceptance or action request. */
+    private static boolean hasClearAffirmativeEvidence(String spoken) {
+        String value = normalize(spoken);
+        if (value.isEmpty()) return false;
+        if (isExactPositive(value)) return true;
+        if (hasAffirmativePrefix(spoken)) return true;
+        if (value.matches("(네|예|응|어|그래|그럼|그러면)*(가자|가요|갈게|갈래|가주세요|가줘|갑시다|하자|해요|출발하자|"
+                + "안내해줘|안내해주세요|길찾기해줘|시작해줘|진행해줘|부탁해)")) return true;
+        boolean refersToCandidate = value.contains("그쪽") || value.contains("거기") || value.contains("그곳")
+                || value.contains("그병원") || value.contains("이병원") || value.contains("그장소")
+                || value.contains("이곳") || value.contains("그주소") || value.contains("이주소")
+                || value.contains("그대로") || value.contains("그게맞");
+        boolean requestsAction = value.contains("가자") || value.contains("갈게") || value.contains("가요")
+                || value.contains("갑시다") || value.contains("가주세요") || value.contains("하자")
+                || value.contains("해요") || value.contains("안내") || value.contains("길찾기")
+                || value.contains("출발") || value.contains("시작") || value.contains("부탁")
+                || value.contains("진행") || value.contains("해줘") || value.contains("해주세요")
+                || value.contains("맞아요") || value.contains("맞아") || value.contains("좋아요");
+        return refersToCandidate && requestsAction;
+    }
+
+    private static boolean hasAffirmativePrefix(String spoken) {
+        if (spoken == null) return false;
+        return spoken.trim().matches("^(네|예|응|어|그래요?|좋아요?)(?:\\s|[,，.!?~…]|$).*");
     }
 
     public static boolean isExplicitStop(String spoken) {
@@ -195,10 +247,25 @@ public final class DestinationConversation {
 
     private static int selectionIndex(String spoken) {
         String value = normalize(spoken);
-        if (value.matches("(1|1번|첫번째|첫째|첫번째곳|첫번째거)")) return 0;
-        if (value.matches("(2|2번|두번째|둘째|두번째곳|두번째거)")) return 1;
-        if (value.matches("(3|3번|세번째|셋째|세번째곳|세번째거)")) return 2;
+        if (matchesOrdinal(value, new String[] {"1", "1번", "첫번째", "첫째"})) return 0;
+        if (matchesOrdinal(value, new String[] {"2", "2번", "두번째", "둘째"})) return 1;
+        if (matchesOrdinal(value, new String[] {"3", "3번", "세번째", "셋째"})) return 2;
         return -1;
+    }
+
+    /** Accepts a small set of natural spoken endings while rejecting phrases that mention several choices. */
+    private static boolean matchesOrdinal(String value, String[] roots) {
+        String[] endings = {
+                "", "요", "이요", "으로", "으로요", "로", "로요", "에요",
+                "거", "거요", "것", "것요", "곳", "곳요", "거로", "거로요", "걸로", "걸로요",
+                "병원", "병원요", "병원이요", "병원으로", "병원으로요", "병원으로할게요"
+        };
+        for (String root : roots) {
+            for (String ending : endings) {
+                if ((root + ending).equals(value)) return true;
+            }
+        }
+        return false;
     }
 
     private static String normalize(String value) {

@@ -47,12 +47,27 @@ public final class DestinationConversationTest {
     }
 
     @Test public void assistantCanClassifyNaturalConversationalAcceptance() {
-        DestinationConversation flow = new DestinationConversation();
-        flow.confirm(clinic());
-        assertEquals(DestinationConversation.Reply.UNCLEAR, flow.replyToConfirmation("네, 거기로 가자"));
-        assertEquals(DestinationConversation.Reply.YES, flow.applyAssistantConfirmation("yes"));
-        flow.markHandedOff();
-        assertEquals(DestinationConversation.State.HANDED_OFF, flow.state());
+        for (String utterance : Arrays.asList("네, 거기로 가자", "네 가자", "그럼 가자", "거기로 안내해줘",
+                "그 병원으로 갑시다", "거기로 하자", "그쪽으로 해요", "네 그 병원으로")) {
+            DestinationConversation flow = new DestinationConversation();
+            flow.confirm(clinic());
+            assertEquals(DestinationConversation.Reply.UNCLEAR, flow.replyToConfirmation(utterance));
+            assertEquals(utterance, DestinationConversation.Reply.YES,
+                    flow.applyAssistantConfirmation("yes", utterance));
+            flow.markHandedOff();
+            assertEquals(DestinationConversation.State.HANDED_OFF, flow.state());
+        }
+    }
+
+    @Test public void modelCannotTurnSilenceHesitationOrUnrelatedSpeechIntoRouteApproval() {
+        for (String utterance : Arrays.asList("", "음", "글쎄", "잠깐만", "잘 모르겠어", "택시가 비싸지")) {
+            DestinationConversation flow = new DestinationConversation();
+            flow.confirm(clinic());
+            assertEquals("unclear", DestinationConversation.Reply.UNCLEAR,
+                    flow.applyAssistantConfirmation("yes", utterance));
+            assertEquals("only a clear yes may hand off navigation", DestinationConversation.State.AWAITING_CONFIRMATION,
+                    flow.state());
+        }
     }
 
     @Test public void assistantRejectionAndCorrectionNeverKeepTheRejectedCandidate() {

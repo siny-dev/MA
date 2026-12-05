@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PcmAudioRecorder {
     public static final int SAMPLE_RATE = 16000;
     public static final int MAX_SECONDS = 30;
-    private static final int MIN_AUDIO_BYTES = SAMPLE_RATE / 2;
+    // Keep short elderly confirmations such as “네” while still filtering taps/clicks
+    // separately through AudioSignalMeter's sustained-signal threshold.
+    private static final int MIN_AUDIO_BYTES = SAMPLE_RATE / 5;
     private static final int INITIAL_BUFFER_BYTES = SAMPLE_RATE * 2;
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private final ByteArrayOutputStream pcm = new ByteArrayOutputStream();

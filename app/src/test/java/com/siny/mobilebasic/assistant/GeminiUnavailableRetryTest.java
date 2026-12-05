@@ -20,6 +20,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class GeminiUnavailableRetryTest {
     private static final String SUCCESS = "{\"candidates\":[{\"content\":{" +
@@ -145,6 +148,58 @@ public final class GeminiUnavailableRetryTest {
 
         assertTrue(error.getMessage().contains("대체 AI까지 시도"));
         assertEquals(2, requestCount.get());
+    }
+
+    @Test public void cancellationDisconnectsAnInFlightRequestSoANewUtteranceCanTakePriority() throws Exception {
+        CountDownLatch responseStarted = new CountDownLatch(1);
+        CountDownLatch disconnected = new CountDownLatch(1);
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url ->
+                new HttpURLConnection(url) {
+                    @Override public void connect() { }
+                    @Override public boolean usingProxy() { return false; }
+                    @Override public void disconnect() { disconnected.countDown(); }
+                    @Override public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
+                    @Override public int getResponseCode() throws IOException {
+                        responseStarted.countDown();
+                        try {
+                            if (!disconnected.await(3, TimeUnit.SECONDS)) return 200;
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException("interrupted", e);
+                        }
+                        throw new IOException("disconnected for a newer voice request");
+                    }
+                    @Override public InputStream getInputStream() { return new ByteArrayInputStream(SUCCESS.getBytes(StandardCharsets.UTF_8)); }
+                }, ignored -> { });
+
+        Thread oldRequest = new Thread(() -> {
+            try { client.generate(new JSONObject()); }
+            catch (IOException e) { failure.set(e); }
+        }, "simulated-old-voice-request");
+        oldRequest.start();
+        assertTrue("the simulated user request should reach the network wait", responseStarted.await(1, TimeUnit.SECONDS));
+
+        client.cancel();
+        oldRequest.join(1000L);
+
+        assertTrue("cancelling should release the old network request", !oldRequest.isAlive());
+        assertTrue("the active HTTP connection should be disconnected", disconnected.getCount() == 0L);
+        assertTrue("the interrupted old request should not produce a valid AI answer", failure.get() != null);
+    }
+
+    @Test public void aRequestCancelledBeforeItStartsDoesNotOpenTheNetwork() {
+        AtomicInteger requestCount = new AtomicInteger();
+        GeminiAssistantClient client = new GeminiAssistantClient("unit-test-key", url -> {
+            requestCount.incrementAndGet();
+            return new FakeConnection(url, 200, SUCCESS);
+        }, ignored -> { });
+        client.cancel();
+
+        IOException error = assertThrows(IOException.class, () -> client.generate(new JSONObject()));
+
+        assertTrue(error.getMessage().contains("취소"));
+        assertEquals(0, requestCount.get());
     }
 
     private static final class FakeConnection extends HttpURLConnection {

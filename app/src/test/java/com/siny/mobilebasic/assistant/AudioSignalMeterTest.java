@@ -26,10 +26,42 @@ public final class AudioSignalMeterTest {
         assertTrue(meter.hasSignal());
     }
 
+    @Test public void isolatedTouchOrHandlingClickIsNotMistakenForASpokenRequest() {
+        AudioSignalMeter meter = new AudioSignalMeter();
+        short[] silenceWithOneClick = new short[4096];
+        silenceWithOneClick[120] = 4000;
+
+        meter.accept(silenceWithOneClick, silenceWithOneClick.length);
+
+        assertFalse("a single handling click should not be sent to Gemini as speech", meter.hasSignal());
+    }
+
+    @Test public void shortPhoneHandlingBurstIsNotMistakenForAnUtterance() {
+        AudioSignalMeter meter = new AudioSignalMeter();
+        short[] silenceWithHandlingBurst = new short[4096];
+        // A 40 ms burst models brushing/tapping the phone while pressing the large mic button.
+        for (int i = 0; i < PcmAudioRecorder.SAMPLE_RATE * 40 / 1000; i++)
+            silenceWithHandlingBurst[i] = (short) ((i % 2 == 0) ? 4000 : -4000);
+
+        meter.accept(silenceWithHandlingBurst, silenceWithHandlingBurst.length);
+
+        assertFalse("brief handling noise should not trigger an AI request", meter.hasSignal());
+    }
+
+    @Test public void sustainedLowVoiceLevelStillCountsAsSpeech() {
+        AudioSignalMeter meter = new AudioSignalMeter();
+        short[] lowVoice = new short[4096];
+        for (int i = 0; i < lowVoice.length; i++) lowVoice[i] = (short) ((i % 2 == 0) ? 40 : -40);
+
+        meter.accept(lowVoice, lowVoice.length);
+
+        assertTrue("quiet speech must remain detectable", meter.hasSignal());
+    }
+
     @Test public void resetDoesNotCarryAFormerRecordingIntoTheNextPress() {
         AudioSignalMeter meter = new AudioSignalMeter();
-        short[] voice = new short[512];
-        voice[0] = 1200;
+        short[] voice = new short[2048];
+        for (int i = 0; i < voice.length; i++) voice[i] = (short) ((i % 2 == 0) ? 1200 : -1200);
         meter.accept(voice, voice.length);
         assertTrue(meter.hasSignal());
 

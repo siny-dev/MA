@@ -8,6 +8,8 @@ import static org.junit.Assert.assertThrows;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class PcmAudioRecorderTest {
@@ -52,6 +54,83 @@ public final class PcmAudioRecorderTest {
         assertFalse(recorder.hasCapturedSignal());
     }
 
+    @Test public void shortSpokenConfirmationIsNotRejectedAsTooShort() throws Exception {
+        FakeCaptureDevice quickReply = new FakeCaptureDevice(speechSamples(1920), false); // 120 ms
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) { return quickReply; }
+        });
+
+        recorder.start();
+        waitForSignal(recorder);
+        byte[] wav = recorder.stopAndGetWav();
+
+        assertEquals("a brief spoken reply should remain available to the voice model", 44 + 1920 * 2, wav.length);
+        assertTrue(recorder.hasCapturedSignal());
+        assertTrue(quickReply.released);
+    }
+
+    @Test public void silentFirstAttemptDoesNotPreventTheNextSpokenAttempt() throws Exception {
+        AtomicInteger creates = new AtomicInteger();
+        FakeCaptureDevice silent = new FakeCaptureDevice(new short[8192], false);
+        FakeCaptureDevice spoken = new FakeCaptureDevice(speechSamples(), false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) {
+                return creates.getAndIncrement() == 0 ? silent : spoken;
+            }
+        });
+
+        recorder.start();
+        waitForSamples(silent);
+        assertTrue(recorder.stopAndGetWav().length > 44);
+        assertFalse("silence must be detected instead of being sent as a destination", recorder.hasCapturedSignal());
+        assertTrue("the silent capture must release the microphone", silent.released);
+
+        recorder.start();
+        waitForSignal(recorder);
+        byte[] nextUtterance = recorder.stopAndGetWav();
+        assertTrue("a later spoken attempt must be captured after the silent one", nextUtterance.length > 44 + 8000);
+        assertTrue(recorder.hasCapturedSignal());
+        assertTrue(spoken.released);
+    }
+
+    @Test public void microphoneReadFailureIsShownAndASecondAttemptCanRecover() throws Exception {
+        AtomicInteger creates = new AtomicInteger();
+        CountDownLatch failedRead = new CountDownLatch(1);
+        AtomicInteger releases = new AtomicInteger();
+        PcmAudioRecorder.AudioCaptureDevice broken = new PcmAudioRecorder.AudioCaptureDevice() {
+            @Override public boolean initialized() { return true; }
+            @Override public void start() { }
+            @Override public int read(short[] buffer, int offset, int count) {
+                failedRead.countDown();
+                return -1;
+            }
+            @Override public void stop() { }
+            @Override public void release() { releases.incrementAndGet(); }
+        };
+        FakeCaptureDevice recovered = new FakeCaptureDevice(speechSamples(), false);
+        PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
+            @Override public int minimumBufferSize() { return 4096; }
+            @Override public PcmAudioRecorder.AudioCaptureDevice create(int size) {
+                return creates.getAndIncrement() == 0 ? broken : recovered;
+            }
+        });
+
+        recorder.start();
+        assertTrue("the simulated microphone driver should fail its first read", failedRead.await(1, TimeUnit.SECONDS));
+        IOException failure = assertThrows(IOException.class, recorder::stopAndGetWav);
+        assertTrue("a failed capture must explain that microphone input failed",
+                failure.getMessage().contains("마이크 입력을 읽지 못했어요"));
+        assertEquals(1, releases.get());
+
+        recorder.start();
+        waitForSignal(recorder);
+        assertTrue("retry after a read failure should produce a valid voice payload",
+                recorder.stopAndGetWav().length > 44 + 8000);
+        assertTrue(recovered.released);
+    }
+
     @Test public void fingerUpStopSignalDoesNotBlockCallerAndFinalizationStopsCaptureDevice() throws Exception {
         FakeCaptureDevice capture = new FakeCaptureDevice(speechSamples(), false);
         PcmAudioRecorder recorder = new PcmAudioRecorder(new PcmAudioRecorder.AudioCaptureFactory() {
@@ -75,7 +154,11 @@ public final class PcmAudioRecorderTest {
     }
 
     private static short[] speechSamples() {
-        short[] samples = new short[8192];
+        return speechSamples(8192);
+    }
+
+    private static short[] speechSamples(int sampleCount) {
+        short[] samples = new short[sampleCount];
         for (int i = 0; i < samples.length; i++) samples[i] = (short) ((i % 2 == 0) ? 700 : -700);
         return samples;
     }

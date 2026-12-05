@@ -14,6 +14,7 @@ import java.net.URL;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Uses Google's Gemini free tier for Korean intent, place ranking, and audio transcription. */
 public final class GeminiAssistantClient {
@@ -30,6 +31,8 @@ public final class GeminiAssistantClient {
     private final String apiKey;
     private final ConnectionFactory connectionFactory;
     private final RetryWaiter retryWaiter;
+    private final AtomicReference<HttpURLConnection> activeConnection = new AtomicReference<>();
+    private volatile boolean cancelled;
 
     public GeminiAssistantClient(String apiKey) {
         this(apiKey, url -> (HttpURLConnection) url.openConnection(), Thread::sleep);
@@ -46,6 +49,13 @@ public final class GeminiAssistantClient {
 
     interface ConnectionFactory { HttpURLConnection open(URL url) throws IOException; }
     interface RetryWaiter { void sleep(long milliseconds) throws InterruptedException; }
+
+    /** Stops an obsolete voice request when the user starts speaking a newer request. */
+    public void cancel() {
+        cancelled = true;
+        HttpURLConnection connection = activeConnection.getAndSet(null);
+        if (connection != null) connection.disconnect();
+    }
 
     /** Understands the captured speech as one AI turn, rather than transcribing and interpreting it in separate calls. */
     public VoiceUnderstanding understandAudio(String previousRequest, PlaceCandidate pendingCandidate,
@@ -356,6 +366,7 @@ public final class GeminiAssistantClient {
             int allowedTimeoutRetries = readTimeoutMillis == AUDIO_READ_TIMEOUT_MS
                     ? 0 : MAX_TIMEOUT_RETRIES;
             while (true) {
+                throwIfCancelled();
                 try {
                     return generateOnce(body, readTimeoutMillis, model);
                 } catch (GeminiHttpException error) {
@@ -377,6 +388,10 @@ public final class GeminiAssistantClient {
                 lastTransientFailure);
     }
 
+    private void throwIfCancelled() throws IOException {
+        if (cancelled) throw new IOException("새 음성 입력을 받아 이전 AI 요청을 취소했어요.");
+    }
+
     private void waitBeforeRetry(int attempt) throws IOException {
         long backoff = INITIAL_RETRY_DELAY_MS << attempt;
         long delay = backoff + ThreadLocalRandom.current().nextLong(100L, 401L);
@@ -389,9 +404,12 @@ public final class GeminiAssistantClient {
     }
 
     private String generateOnce(JSONObject body, int readTimeoutMillis, String model) throws IOException {
+        throwIfCancelled();
         HttpURLConnection connection = connectionFactory.open(
                 new URL(ENDPOINT_PREFIX + model + ":generateContent"));
+        activeConnection.set(connection);
         try {
+            throwIfCancelled();
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setConnectTimeout(10000);
@@ -422,6 +440,7 @@ public final class GeminiAssistantClient {
         } catch (JSONException e) {
             throw new IOException("Gemini 응답을 읽지 못했습니다.", e);
         } finally {
+            activeConnection.compareAndSet(connection, null);
             connection.disconnect();
         }
     }
