@@ -1,4 +1,12 @@
-## 1.0.067 development (2026-12-06)
+## 1.0.068 development (2026-12-06)
+
+- Restore MA's historical update-completion route: PackageInstaller returns to `UpdateStatusActivity`, which verifies the installed package, clears completed pending state, and relaunches `MainActivity`.
+- Keep Android 14+ background-activity launch permission on the PackageInstaller callback so the historical relaunch path can run after MA is stopped during installation.
+- Keep the AVD gate focused on the actual PackageInstaller callback and require the updated MA launcher to return to the foreground without a host-side launch.
+- Add instrumentation coverage for the historical status-activity callback and Android 14+ background-launch option.
+- Set install versionCode to 1141, above every install version currently advertised in the stable and rollback feeds.
+
+## 1.0.067 released (2026-12-06)
 
 - Explicitly grant Android 15's `PackageInstaller` completion PendingIntent permission to reopen MA's launcher Activity after the app process is stopped during update installation.
 - Extend the AVD update gate to require that MA returns to the foreground by its own installer callback after the package version changes; remove the host-side launcher tap that previously hid a failed relaunch.
