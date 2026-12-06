@@ -4,6 +4,7 @@
 - Keep Android 14+ background-activity launch permission on the PackageInstaller callback so the historical relaunch path can run after MA is stopped during installation.
 - Keep the AVD gate focused on the actual PackageInstaller callback and require the updated MA launcher to return to the foreground without a host-side launch.
 - Add instrumentation coverage for the historical status-activity callback and Android 14+ background-launch option.
+- Make the launch-update instrumentation check accept both valid Android states: unknown-source permission is still needed, or an installer session starts because permission was already granted.
 - Set install versionCode to 1141, above every install version currently advertised in the stable and rollback feeds.
 
 ## 1.0.067 released (2026-12-06)

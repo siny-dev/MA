@@ -231,9 +231,13 @@ public final class AutoUpdateBaseFeedTest {
             assertEquals("Automatic launch update used the wrong versionCode.",
                     Long.parseLong(args.getString("localUpdateVersionCode", "7")),
                     settings.pendingUpdateVersionCode());
-            assertTrue("The verified automatic update did not request Android's installer permission flow.",
-                    settings.pendingUpdateAwaitingPermission());
-            android.util.Log.i("BaseAutoUpdateTest", "Automatic launch update reached Android permission gate");
+            boolean permissionGate = settings.pendingUpdateAwaitingPermission();
+            boolean installerSessionStarted = settings.pendingUpdateInstallSessionId() >= 0;
+            assertTrue("The verified automatic update did not reach either Android's permission gate or installer.",
+                    permissionGate || installerSessionStarted);
+            android.util.Log.i("BaseAutoUpdateTest", permissionGate
+                    ? "Automatic launch update reached Android permission gate"
+                    : "Automatic launch update created Android installer session");
         }
     }
 
