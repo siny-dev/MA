@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "platform": "android",
+  "app_id": "ma-3c44c3e1b8",
+  "package_name": "com.siny.apps.ma_3c44c3e1b8",
+  "emergency_patch": {
+    "enabled": true,
+    "mandatory": true,
+    "version": "1.0.068",
+    "version_code": 1156,
+    "apk_url": "https://github.com/siny-dev/auto-update/releases/download/candidate-ma-3c44c3e1b8-v1.0.068-1156/MA-1.0.068-1156.apk",
+    "sha256": "ee25b2b106efe8c53905cb90d080a99ee9063985e86669a623c552512e31b23e",
+    "release_tag": "candidate-ma-3c44c3e1b8-v1.0.068-1156",
+    "message": "mandatory-update-recovery",
+    "source_version_code": 1141
+  }
+}
