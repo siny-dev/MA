@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 
 import com.siny.mobilebasic.AppIdentity;
@@ -13,6 +15,10 @@ import com.siny.mobilebasic.AppIdentity;
 /** Receives PackageInstaller callbacks and records recoverable outcomes for bounded retry. */
 public final class UpdateStatusActivity extends Activity {
     public static final String ACTION_INSTALL_RESULT = "com.siny.mobilebasic.INSTALL_RESULT";
+    private static final int MAX_RELAUNCH_CHECKS = 20;
+    private static final long RELAUNCH_CHECK_DELAY_MS = 250L;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private SecureSettings settings;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -30,7 +36,7 @@ public final class UpdateStatusActivity extends Activity {
             finish();
             return;
         }
-        SecureSettings settings = new SecureSettings(this, AppIdentity.APP_ID);
+        settings = new SecureSettings(this, AppIdentity.APP_ID);
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         int callbackSessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
         int expectedSessionId = settings.pendingUpdateInstallSessionId();
@@ -46,18 +52,8 @@ public final class UpdateStatusActivity extends Activity {
             android.util.Log.w("AutoUpdateInstall",
                     "Android requested user action; kept verified update staged without opening UI");
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            long installedVersion = installedVersionCode();
-            long pendingVersion = settings.pendingUpdateVersionCode();
-            if (shouldRelaunchAfterVerifiedInstall(status, installedVersion, pendingVersion)) {
-                new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
-                relaunchMainActivity();
-            } else {
-                // A success callback is not enough: after process death or a stale callback,
-                // keep the verified package until PackageManager confirms the new version.
-                settings.markPendingUpdateInstallFailure(false);
-                Toast.makeText(this, "설치 결과를 확인하지 못했습니다. 업데이트 파일을 보관하고 다시 확인합니다.",
-                        Toast.LENGTH_LONG).show();
-            }
+            verifyInstallThenRelaunch(callbackSessionId, 0);
+            return;
         } else {
             boolean terminal = isTerminalInstallerFailure(status);
             settings.markPendingUpdateInstallFailure(terminal);
@@ -69,16 +65,58 @@ public final class UpdateStatusActivity extends Activity {
         finish();
     }
 
-    private void relaunchMainActivity() {
-        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (launch == null) return;
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    private void verifyInstallThenRelaunch(int sessionId, int check) {
+        if (isFinishing() || isDestroyed()
+                || !isCurrentInstallResult(!settings.pendingUpdatePath().isEmpty(), sessionId,
+                settings.pendingUpdateInstallSessionId())) return;
+
+        long installedVersion = installedVersionCode();
+        long pendingVersion = settings.pendingUpdateVersionCode();
+        if (shouldRelaunchAfterVerifiedInstall(PackageInstaller.STATUS_SUCCESS,
+                installedVersion, pendingVersion)) {
+            relaunchMainActivity(sessionId, 0);
+            return;
+        }
+
+        if (check + 1 < MAX_RELAUNCH_CHECKS) {
+            mainHandler.postDelayed(() -> verifyInstallThenRelaunch(sessionId, check + 1),
+                    RELAUNCH_CHECK_DELAY_MS);
+            return;
+        }
+
+        // Keep the verified APK and retry state if PackageManager has not exposed the
+        // installed version yet. Never turn this into an installer confirmation screen.
+        settings.markPendingUpdateInstallFailure(false);
+        android.util.Log.w("AutoUpdateInstall",
+                "Installer reported success but PackageManager did not confirm the target version; keeping update staged");
+        finish();
+    }
+
+    private void relaunchMainActivity(int sessionId, int attempt) {
+        if (isFinishing() || isDestroyed()
+                || sessionId != settings.pendingUpdateInstallSessionId()) return;
+        Intent launch = new Intent(this, com.siny.mobilebasic.MainActivity.class);
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {
             startActivity(launch);
+            new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
+            finish();
         } catch (RuntimeException launchFailure) {
-            android.util.Log.e("AutoUpdateInstall", "Updated MA could not be reopened automatically", launchFailure);
+            if (attempt + 1 < MAX_RELAUNCH_CHECKS) {
+                mainHandler.postDelayed(() -> relaunchMainActivity(sessionId, attempt + 1),
+                        RELAUNCH_CHECK_DELAY_MS);
+            } else {
+                settings.markPendingUpdateInstallFailure(false);
+                android.util.Log.e("AutoUpdateInstall",
+                        "Updated MA could not be reopened automatically; update remains retryable", launchFailure);
+                finish();
+            }
         }
+    }
+
+    @Override protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 
     static boolean isCurrentInstallResult(boolean hasPendingUpdate, int callbackSessionId, int expectedSessionId) {

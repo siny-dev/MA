@@ -449,18 +449,10 @@ public final class MainActivity extends Activity {
         handledUpdateInstallSessionId = sessionId;
         handledUpdateInstallStatus = status;
         if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirmation = pendingInstallConfirmation(intent);
-            if (confirmation != null) {
-                try {
-                    startActivity(confirmation);
-                } catch (RuntimeException failure) {
-                    settings.markPendingUpdateInstallFailure(false);
-                    Toast.makeText(this, "Android 업데이트 화면을 열지 못했습니다.", Toast.LENGTH_LONG).show();
-                }
-            } else {
-                settings.markPendingUpdateInstallFailure(false);
-                Toast.makeText(this, "Android 업데이트 확인을 시작하지 못했습니다.", Toast.LENGTH_LONG).show();
-            }
+            // Never turn an automatic update into a manual Android installer screen.
+            // Keep the verified package so the updater can retry its no-user-action path.
+            settings.markPendingUpdateInstallFailure(false);
+            showUpdate("Android가 자동 설치를 아직 처리하지 못해 업데이트 파일을 보관하고 다시 시도합니다.");
         } else if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS) {
             verifyInstalledUpdateResult(sessionId, 0);
         } else {
@@ -491,14 +483,6 @@ public final class MainActivity extends Activity {
         // Keep the verified package retryable if PackageManager reports the new version late.
         settings.markPendingUpdateInstallFailure(false);
         showUpdate("업데이트 설치 상태를 확인하고 있습니다. 자동으로 다시 확인합니다.");
-    }
-
-    private Intent pendingInstallConfirmation(Intent callback) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            return callback.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
-        }
-        //noinspection deprecation
-        return (Intent) callback.getParcelableExtra(Intent.EXTRA_INTENT);
     }
 
     private long installedVersionCode() {

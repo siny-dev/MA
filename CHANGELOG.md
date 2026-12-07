@@ -1,3 +1,11 @@
+## 1.0.071 development (2026-12-07)
+
+- After PackageInstaller confirms a successful update, wait briefly for PackageManager to report the installed version, then launch a fresh MainActivity task and clear the old task so MA opens on the newly installed code.
+- Retry the automatic relaunch for a bounded interval if Android is still reconciling the package or blocks the first launch attempt; retain the verified update state until the relaunch is accepted.
+- Remove the legacy MainActivity path that opened Android's manual installer confirmation after an automatic update callback; keep the verified package staged for automatic retry instead.
+- Add regression coverage for relaunching only after the installed version reaches the staged version.
+- Set install versionCode to 1174, above every installable version in the current stable and rollback feed.
+
 ## 1.0.070 development (2026-12-07)
 
 - Always request Android's no-user-action self-update path on Android 12+ instead of incorrectly treating `UPDATE_PACKAGES_WITHOUT_USER_ACTION` as a runtime permission grant. Android still enforces its own eligibility checks; eligible updates install without MA's confirmation prompt and return through the relaunch callback.
