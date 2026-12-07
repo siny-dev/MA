@@ -4,7 +4,7 @@
 - Retry the automatic relaunch for a bounded interval if Android is still reconciling the package or blocks the first launch attempt; retain the verified update state until the relaunch is accepted.
 - Remove the legacy MainActivity path that opened Android's manual installer confirmation after an automatic update callback; keep the verified package staged for automatic retry instead.
 - Add regression coverage for relaunching only after the installed version reaches the staged version.
-- Set install versionCode to 1174, above every installable version in the current stable and rollback feed.
+- Set install versionCode to 1190, above every installable version in the current stable and rollback feed.
 
 ## 1.0.070 development (2026-12-07)
 
