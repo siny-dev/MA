@@ -23,13 +23,14 @@ AVD_NAME = os.environ.get("MA_AUTOUPDATE_AVD_NAME", "MA_AutoUpdate_ReleaseGate")
 PACKAGE = "com.siny.apps.ma_3c44c3e1b8"
 TEST_PACKAGE = PACKAGE + ".test"
 APP_ID = "ma-3c44c3e1b8"
-BASE_VERSION = "1.0.040"
-BASE_CODE = 1027
-# This is the current checkout built with historical version metadata; it is not the archived 1.0.040 release APK.
-NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.060")
-NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1071"))
+BASE_VERSION = "1.0.075"
+BASE_CODE = 1268
+# This is the current checkout built with the previous stable metadata; it is not
+# the archived stable release APK. The release-pair gate below covers that exact APK.
+NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.076")
+NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1290"))
 FORCED_OLD_VERSION = "1.0.001"
-FORCED_INSTALL_CODE = 1028
+FORCED_INSTALL_CODE = 1291
 PORT = 18766
 
 
@@ -383,6 +384,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="base-autoupdate-avd-") as temp_name:
         temp = Path(temp_name)
+        update_flow_passed = False
         builder = temp / "build-candidate.cmd"
         builder.write_text(
             "@echo off\n"
@@ -649,13 +651,15 @@ def main() -> int:
                     or not installed_name or installed_name.group(1) != FORCED_OLD_VERSION):
                 raise RuntimeError("Installed AVD package is not the selected old source with a higher install code.")
             run_launcher_to_installed_update(adb, baseline, temp, base_env)
+            update_flow_passed = True
         finally:
             server.shutdown()
             thread.join(timeout=5)
             run(adb("reverse", "--remove", f"tcp:{PORT}"), check=False)
             uninstall_error = ""
             remaining = ""
-            for package in (PACKAGE, TEST_PACKAGE):
+            cleanup_packages = (TEST_PACKAGE,) if update_flow_passed else (PACKAGE, TEST_PACKAGE)
+            for package in cleanup_packages:
                 for attempt in range(6):
                     run(adb("shell", "am", "force-stop", package), check=False,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -668,7 +672,7 @@ def main() -> int:
                     time.sleep(2)
                 remaining += subprocess.run(adb("shell", "pm", "path", package), check=False,
                                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
-            if started_emulator is not None:
+            if started_emulator is not None and not update_flow_passed:
                 run(adb("emu", "kill"), check=False)
                 try:
                     started_emulator.wait(timeout=20)

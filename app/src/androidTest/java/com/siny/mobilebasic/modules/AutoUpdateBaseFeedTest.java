@@ -449,7 +449,7 @@ public final class AutoUpdateBaseFeedTest {
         }
     }
 
-    @Test public void callbackCreatedByOlderVersionOpensMaDirectly() throws Exception {
+    @Test public void callbackCreatedByOlderVersionReturnsToExistingMaTask() throws Exception {
         assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
         android.content.pm.PackageInfo installed = context.getPackageManager().getPackageInfo(
                 context.getPackageName(), 0);
@@ -462,26 +462,35 @@ public final class AutoUpdateBaseFeedTest {
         settings.markPendingUpdateInstallAttempted(sessionId);
 
         // 1.0.073 and earlier stored this explicit component in the live installer session.
-        // Keep it as the transparent callback and verify that it reopens the MA launcher task.
+        // PackageInstaller returns to the task that was already underneath its UI; model that
+        // task here instead of expecting a background callback to launch a second task.
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        try (ActivityScenario<MainActivity> mainScenario = ActivityScenario.launch(MainActivity.class)) {
+            instrumentation.waitForIdleSync();
+            mainScenario.onActivity(activity -> assertFalse("MA must be active before opening the installer callback.",
+                    activity.isFinishing()));
         Intent legacyCallback = new Intent(context, UpdateStatusActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
                         android.content.pm.PackageInstaller.STATUS_SUCCESS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
-        Instrumentation.ActivityMonitor mainMonitor = instrumentation.addMonitor(
-                MainActivity.class.getName(), null, false);
         try {
             instrumentation.startActivitySync(legacyCallback);
-            Activity main = instrumentation.waitForMonitorWithTimeout(mainMonitor, 3_000L);
-            instrumentation.waitForIdleSync();
-            assertNotNull("The legacy PackageInstaller callback must reopen MA.", main);
+            long deadline = android.os.SystemClock.uptimeMillis() + 5_000L;
+            boolean mainResumed = false;
+            while (!mainResumed && android.os.SystemClock.uptimeMillis() < deadline) {
+                final boolean[] hasFocus = {false};
+                mainScenario.onActivity(activity -> hasFocus[0] = activity.hasWindowFocus());
+                mainResumed = hasFocus[0];
+                if (!mainResumed) Thread.sleep(50L);
+            }
+            assertTrue("Finishing the legacy installer callback must restore the existing MA task.", mainResumed);
             assertTrue("The installed version must acknowledge and clear its staged update.",
                     settings.pendingUpdatePath().isEmpty());
         } finally {
-            instrumentation.removeMonitor(mainMonitor);
             settings.clearPendingUpdate();
+        }
         }
     }
 

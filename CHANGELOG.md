@@ -1,3 +1,9 @@
+## 1.0.076 development (2026-12-08)
+
+- Return from the installer callback by finishing it and restoring MA's existing task; avoid a second background launcher request that some Android/Samsung builds can drop.
+- Verify the installed package version before clearing the staged update, then resume the prior MA task so Android recreates the updated MainActivity.
+- Advance versionCode to 1290, above the current stable and rollback catalog maximum of 1289.
+
 ## 1.0.075 development (2026-12-08)
 
 - Restore the 1.0.031/1.0.040 PackageInstaller callback flow: a transparent, no-history callback receives the system result, verifies the installed package, and opens a fresh MA launcher task after install.

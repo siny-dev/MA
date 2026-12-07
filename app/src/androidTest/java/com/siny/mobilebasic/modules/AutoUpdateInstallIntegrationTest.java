@@ -27,7 +27,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
-/** Stages a disposable candidate; the host launches MA after instrumentation has exited. */
+/** Exercises PackageInstaller callbacks while a live MA task is underneath them. */
 @RunWith(AndroidJUnit4.class)
 public final class AutoUpdateInstallIntegrationTest {
     @Test public void installerCallbackAllowsAndroid15ToReopenMainActivity() {
@@ -66,7 +66,7 @@ public final class AutoUpdateInstallIntegrationTest {
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName()) != null);
     }
 
-    @Test public void successfulInstallerCallbackOpensMainActivityAndClearsVerifiedUpdate() throws Exception {
+    @Test public void successfulInstallerCallbackReturnsToExistingMainTaskAndClearsVerifiedUpdate() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         SecureSettings settings = new SecureSettings(context, AppIdentity.APP_ID);
         assumeTrue("Refusing to overwrite an existing pending package.", settings.pendingUpdatePath().isEmpty());
@@ -77,22 +77,26 @@ public final class AutoUpdateInstallIntegrationTest {
                 "callback-test", false);
         settings.markPendingUpdateInstallAttempted(sessionId);
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
-        Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(
-                MainActivity.class.getName(), null, false);
         Intent callback = new Intent(context, UpdateStatusActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            instrumentation.startActivitySync(callback);
-            Activity main = instrumentation.waitForMonitorWithTimeout(monitor, 3_000L);
+        try (ActivityScenario<MainActivity> mainScenario = ActivityScenario.launch(MainActivity.class)) {
             instrumentation.waitForIdleSync();
-            assertNotNull("The PackageInstaller callback must reopen MA after the package changes.", main);
+            instrumentation.startActivitySync(callback);
+            long deadline = android.os.SystemClock.uptimeMillis() + 5_000L;
+            boolean mainResumed = false;
+            while (!mainResumed && android.os.SystemClock.uptimeMillis() < deadline) {
+                final boolean[] hasFocus = {false};
+                mainScenario.onActivity(activity -> hasFocus[0] = activity.hasWindowFocus());
+                mainResumed = hasFocus[0];
+                if (!mainResumed) Thread.sleep(50L);
+            }
+            assertTrue("Finishing the installer callback must restore the existing MA task.", mainResumed);
             assertTrue("The successful update callback should clear its verified staged state.",
                     settings.pendingUpdatePath().isEmpty());
         } finally {
-            instrumentation.removeMonitor(monitor);
             settings.clearPendingUpdate();
         }
     }
