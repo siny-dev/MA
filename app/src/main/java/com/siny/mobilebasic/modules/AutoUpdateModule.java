@@ -49,7 +49,8 @@ public final class AutoUpdateModule {
     private final String emergencyUpdateManifestUrl;
 
     public AutoUpdateModule(Context context,SecureSettings settings){
-        this(context,settings,settings.emergencyUpdateManifestUrl());
+        this(context,settings,(context.getApplicationInfo().flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0
+                ?"":settings.emergencyUpdateManifestUrl());
     }
 
     AutoUpdateModule(Context context,SecureSettings settings,String emergencyUpdateManifestUrl){

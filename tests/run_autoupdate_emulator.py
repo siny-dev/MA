@@ -613,17 +613,19 @@ def main() -> int:
                 run(["build-mobile.cmd", "instrumented"], env=env)
             except subprocess.CalledProcessError:
                 diagnostics = subprocess.run(
-                    adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest"),
+                    adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
+                        "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
                     check=False, capture_output=True, text=True, encoding="utf-8",
                     errors="replace",
                 ).stdout
                 if diagnostics.strip():
                     print("AutoUpdate emulator test diagnostics:\n" + diagnostics)
                 raise
-            log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest"),
+            log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
+                                     "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
                                  check=True, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace").stdout
-            if "run finished: 11 tests, 0 failed, 0 ignored" not in log:
+            if "run finished: 12 tests, 0 failed, 0 ignored" not in log:
                 raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
             if "PackageInstaller state: needs-permission" not in log:
                 raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")

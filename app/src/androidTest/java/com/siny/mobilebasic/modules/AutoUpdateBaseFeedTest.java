@@ -1,6 +1,9 @@
 package com.siny.mobilebasic.modules;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.app.Instrumentation;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,6 +26,7 @@ import com.siny.mobilebasic.MainActivity;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -43,7 +47,7 @@ public final class AutoUpdateBaseFeedTest {
         previousServer = settings.repository();
         previousToken = settings.autosyncToken();
         previousUpdateUrl = settings.updateManifestUrl();
-        updater = new AutoUpdateModule(context, settings);
+        updater = new AutoUpdateModule(context, settings, "");
     }
 
     @After public void restoreSettingsAndRemoveTestDownload() {
@@ -124,7 +128,7 @@ public final class AutoUpdateBaseFeedTest {
                 settings.pendingUpdateVersionCode());
         updater.clearPendingUpdateAfterSuccess();
         ownsTestPendingUpdate = false;
-        updater = new AutoUpdateModule(context, settings);
+        updater = new AutoUpdateModule(context, settings, "");
 
         settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/rollback-manifest"));
         AutoUpdateModule.RollbackCatalog rollback = updater.getRollbackCatalog();
@@ -222,7 +226,11 @@ public final class AutoUpdateBaseFeedTest {
         settings.save(previousServer, previousToken, baseUrl);
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             long deadline = System.currentTimeMillis() + 30_000L;
-            while (settings.pendingUpdatePath().isEmpty() && System.currentTimeMillis() < deadline) {
+            while (System.currentTimeMillis() < deadline) {
+                boolean staged = !settings.pendingUpdatePath().isEmpty();
+                boolean installerBoundaryReached = settings.pendingUpdateAwaitingPermission()
+                        || settings.pendingUpdateInstallSessionId() >= 0;
+                if (staged && installerBoundaryReached) break;
                 Thread.sleep(100L);
             }
             ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
@@ -353,6 +361,43 @@ public final class AutoUpdateBaseFeedTest {
         assertFalse("A transient installer failure must remain retryable.",
                 UpdateStatusActivity.isTerminalInstallerFailure(
                         android.content.pm.PackageInstaller.STATUS_FAILURE));
+    }
+
+    @Test public void pendingUserActionKeepsUpdateStagedWithoutOpeningAndroidSettings() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        android.content.pm.PackageInfo installed = context.getPackageManager().getPackageInfo(
+                context.getPackageName(), 0);
+        long installedCode = android.os.Build.VERSION.SDK_INT >= 28
+                ? installed.getLongVersionCode() : installed.versionCode;
+        int sessionId = 7242;
+        settings.setPendingUpdate("unused-pending-action-test.apk", installedCode + 1L,
+                "callback-test", true);
+        settings.markPendingUpdateInstallAttempted(sessionId);
+
+        Intent callback = new Intent(context, UpdateStatusActivity.class)
+                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
+                        android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION)
+                .putExtra(Intent.EXTRA_INTENT,
+                        new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor settingsMonitor = instrumentation.addMonitor(
+                new IntentFilter(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES), null, false);
+        try (ActivityScenario<UpdateStatusActivity> scenario = ActivityScenario.launch(callback)) {
+            instrumentation.waitForIdleSync();
+            assertNull("A background update must not send the user to Android settings/install UI.",
+                    instrumentation.waitForMonitorWithTimeout(settingsMonitor, 250L));
+            assertFalse("The verified package must remain staged for automatic retry.",
+                    settings.pendingUpdatePath().isEmpty());
+            assertFalse("A pending action is retryable, not a terminal block.",
+                    settings.pendingUpdateInstallBlocked());
+            assertEquals("The callback session must be cleared before retry.", -1,
+                    settings.pendingUpdateInstallSessionId());
+        } finally {
+            instrumentation.removeMonitor(settingsMonitor);
+            settings.clearPendingUpdate();
+        }
     }
 
     @Test public void pendingRetryAbandonsOrphanedInactiveInstallerSession() throws Exception {

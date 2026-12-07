@@ -39,22 +39,12 @@ public final class UpdateStatusActivity extends Activity {
             return;
         }
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent userAction = pendingUserAction(intent);
-            if (userAction != null) {
-                // Some Android builds still require their own confirmation UI even for a
-                // self-update. Let the system installer present that UI; never imitate it.
-                try {
-                    startActivity(userAction);
-                } catch (RuntimeException launchFailure) {
-                    settings.markPendingUpdateInstallFailure(false);
-                    Toast.makeText(this, "Android 업데이트 화면을 열지 못했습니다. 다시 시도해 주세요.",
-                            Toast.LENGTH_LONG).show();
-                }
-            } else {
-                settings.markPendingUpdateInstallFailure(false);
-                Toast.makeText(this, "Android 업데이트 확인을 시작하지 못했습니다. 다시 시도해 주세요.",
-                        Toast.LENGTH_LONG).show();
-            }
+            // Keep the prior automatic-update behavior: never turn a background update into
+            // an Android installer screen/button. Preserve the verified package and retry it
+            // through the scheduled updater after Android declines the silent session.
+            settings.markPendingUpdateInstallFailure(false);
+            android.util.Log.w("AutoUpdateInstall",
+                    "Android requested user action; kept verified update staged without opening UI");
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
             long installedVersion = installedVersionCode();
             long pendingVersion = settings.pendingUpdateVersionCode();
@@ -77,14 +67,6 @@ public final class UpdateStatusActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         }
         finish();
-    }
-
-    private static Intent pendingUserAction(Intent callback) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            return callback.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
-        }
-        //noinspection deprecation
-        return (Intent) callback.getParcelableExtra(Intent.EXTRA_INTENT);
     }
 
     private void relaunchMainActivity() {

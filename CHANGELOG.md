@@ -1,3 +1,10 @@
+## 1.0.069 development (2026-12-07)
+
+- Keep an Android-verified update package staged when PackageInstaller requests user action instead of launching installer/settings UI; leave the update retryable for the scheduled updater.
+- Isolate debug builds from the production emergency-update feed so emulator tests use only their injected test manifests.
+- Add an instrumentation regression test for the pending-user-action callback and keep the AVD gate checking update staging and installer handoff.
+- Set install versionCode to 1157, above the currently advertised mandatory recovery version.
+
 ## 1.0.068 development (2026-12-06)
 
 - Restore MA's historical update-completion route: PackageInstaller returns to `UpdateStatusActivity`, which verifies the installed package, clears completed pending state, and relaunches `MainActivity`.
