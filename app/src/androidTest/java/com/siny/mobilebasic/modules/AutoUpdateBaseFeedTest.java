@@ -412,6 +412,44 @@ public final class AutoUpdateBaseFeedTest {
         }
     }
 
+    @Test public void updatedMainActivityAcknowledgesRelaunchBeforeStagedPackageIsCleared() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        android.content.pm.PackageInfo installed = context.getPackageManager().getPackageInfo(
+                context.getPackageName(), 0);
+        long installedCode = android.os.Build.VERSION.SDK_INT >= 28
+                ? installed.getLongVersionCode() : installed.versionCode;
+        int sessionId = 7243;
+        // MainActivity starts its normal launch check in onResume. Keep this callback test
+        // isolated from the harness feed so the relaunched app cannot stage another package.
+        settings.save(previousServer, previousToken, "");
+        settings.setPendingUpdate("unused-relaunch-ack-test.apk", installedCode,
+                "relaunch-ack-test", false);
+        settings.markPendingUpdateInstallAttempted(sessionId);
+
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor mainMonitor = instrumentation.addMonitor(
+                MainActivity.class.getName(), null, false);
+        Intent callback = new Intent(context, UpdateStatusActivity.class)
+                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
+                        android.content.pm.PackageInstaller.STATUS_SUCCESS);
+        try (ActivityScenario<UpdateStatusActivity> ignored = ActivityScenario.launch(callback)) {
+            android.app.Activity relaunched = instrumentation.waitForMonitorWithTimeout(mainMonitor, 5_000L);
+            assertNotNull("A verified installation must reopen MainActivity automatically.", relaunched);
+            long deadline = android.os.SystemClock.uptimeMillis() + 5_000L;
+            while (!settings.pendingUpdatePath().isEmpty()
+                    && android.os.SystemClock.uptimeMillis() < deadline) {
+                Thread.sleep(50L);
+            }
+            assertTrue("The new MainActivity must acknowledge its verified installed version.",
+                    settings.pendingUpdatePath().isEmpty());
+        } finally {
+            instrumentation.removeMonitor(mainMonitor);
+            settings.clearPendingUpdate();
+        }
+    }
+
     @Test public void pendingRetryAbandonsOrphanedInactiveInstallerSession() throws Exception {
         android.content.pm.PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         android.content.pm.PackageInstaller.SessionParams params = new android.content.pm.PackageInstaller.SessionParams(

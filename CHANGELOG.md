@@ -1,3 +1,11 @@
+## 1.0.073 development (2026-12-08)
+
+- Keep the staged, verified package until the relaunched MA process checks PackageManager and acknowledges that its installed version is current; do not erase recovery state merely because `startActivity` returned.
+- Retry the fresh-task relaunch a small bounded number of times when Android silently drops the background launch, while preserving the package for normal foreground retry if no acknowledgement arrives.
+- Add an AVD instrumentation regression covering PackageInstaller success → fresh MainActivity launch → installed-version acknowledgement and staged-package cleanup.
+- Keep the disposable AVD harness resilient to additional instrumentation tests instead of requiring a hard-coded test count.
+- Set install versionCode to 1227, above every installable version in the current stable and rollback feed.
+
 ## 1.0.072 development (2026-12-08)
 
 - Keep verified update packages eligible for automatic recovery instead of abandoning retries after three install attempts.

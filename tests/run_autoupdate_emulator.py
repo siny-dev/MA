@@ -625,7 +625,7 @@ def main() -> int:
                                      "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
                                  check=True, capture_output=True, text=True, encoding="utf-8",
                                  errors="replace").stdout
-            if "run finished: 12 tests, 0 failed, 0 ignored" not in log:
+            if not re.search(r"run finished: \d+ tests, 0 failed, 0 ignored", log):
                 raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
             if "PackageInstaller state: needs-permission" not in log:
                 raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")

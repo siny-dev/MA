@@ -12,11 +12,13 @@ import android.widget.Toast;
 import com.siny.mobilebasic.AppIdentity;
 
 
-/** Receives PackageInstaller callbacks and records recoverable outcomes for bounded retry. */
+/** Receives PackageInstaller callbacks and verifies the updated app actually reopened. */
 public final class UpdateStatusActivity extends Activity {
     public static final String ACTION_INSTALL_RESULT = "com.siny.mobilebasic.INSTALL_RESULT";
     private static final int MAX_RELAUNCH_CHECKS = 20;
-    private static final long RELAUNCH_CHECK_DELAY_MS = 250L;
+    private static final int MAX_RELAUNCH_ATTEMPTS = 4;
+    private static final long INSTALL_VERIFY_DELAY_MS = 250L;
+    private static final long RELAUNCH_RETRY_DELAY_MS = 1_000L;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SecureSettings settings;
 
@@ -80,7 +82,7 @@ public final class UpdateStatusActivity extends Activity {
 
         if (check + 1 < MAX_RELAUNCH_CHECKS) {
             mainHandler.postDelayed(() -> verifyInstallThenRelaunch(sessionId, check + 1),
-                    RELAUNCH_CHECK_DELAY_MS);
+                    INSTALL_VERIFY_DELAY_MS);
             return;
         }
 
@@ -94,23 +96,50 @@ public final class UpdateStatusActivity extends Activity {
 
     private void relaunchMainActivity(int sessionId, int attempt) {
         if (isFinishing() || isDestroyed()
+                || settings.pendingUpdatePath().isEmpty()
                 || sessionId != settings.pendingUpdateInstallSessionId()) return;
         Intent launch = new Intent(this, com.siny.mobilebasic.MainActivity.class);
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {
             startActivity(launch);
-            new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
-            finish();
+            // startActivity() returning only means Android accepted the request; it does not
+            // prove that the relaunched MA process reached onCreate. MainActivity clears the
+            // staged package only after PackageManager confirms the installed version. Keep the
+            // package/session marker until that acknowledgement arrives, and retry the launch if
+            // Android dropped the background launch without throwing an exception.
+            mainHandler.postDelayed(() -> confirmRelaunchOrRetry(sessionId, attempt),
+                    RELAUNCH_RETRY_DELAY_MS);
         } catch (RuntimeException launchFailure) {
-            if (attempt + 1 < MAX_RELAUNCH_CHECKS) {
+            if (attempt + 1 < MAX_RELAUNCH_ATTEMPTS) {
                 mainHandler.postDelayed(() -> relaunchMainActivity(sessionId, attempt + 1),
-                        RELAUNCH_CHECK_DELAY_MS);
+                        RELAUNCH_RETRY_DELAY_MS);
             } else {
                 settings.markPendingUpdateInstallFailure(false);
                 android.util.Log.e("AutoUpdateInstall",
                         "Updated MA could not be reopened automatically; update remains retryable", launchFailure);
                 finish();
             }
+        }
+    }
+
+    private void confirmRelaunchOrRetry(int sessionId, int attempt) {
+        if (isFinishing() || isDestroyed()) return;
+        // The updated MainActivity acknowledges by clearing staged state after its own
+        // PackageManager version check. A cleared or replaced session must not be relaunched.
+        if (settings.pendingUpdatePath().isEmpty()
+                || sessionId != settings.pendingUpdateInstallSessionId()) {
+            finish();
+            return;
+        }
+        if (attempt + 1 < MAX_RELAUNCH_ATTEMPTS) {
+            relaunchMainActivity(sessionId, attempt + 1);
+        } else {
+            // Keep the verified package and make the normal launch/foreground retry path
+            // eligible again if Android never brought the new activity to the foreground.
+            settings.markPendingUpdateInstallFailure(false);
+            android.util.Log.e("AutoUpdateInstall",
+                    "Updated MA launch was not acknowledged; staged update remains recoverable");
+            finish();
         }
     }
 

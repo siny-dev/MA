@@ -166,6 +166,11 @@ public final class MainActivity extends Activity {
         store = new MobileStore(this);
         autosync = new AutoSyncModule(this, store, settings);
         autoupdate = new AutoUpdateModule(this, settings);
+        // A successful PackageInstaller callback is not the final acknowledgement. Confirm
+        // the installed version as soon as the relaunched process starts, then release the
+        // staged APK so the callback activity can distinguish a real relaunch from a dropped
+        // Android background launch.
+        clearCompletedPendingUpdateIfInstalled();
         moduleFailure = verifyModuleContract();
         MobileJobs.schedule(this);
         buildUi();
