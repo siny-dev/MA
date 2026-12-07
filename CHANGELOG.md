@@ -1,3 +1,9 @@
+## 1.0.074 development (2026-12-08)
+
+- Open the MA screen as the PackageInstaller result callback itself so the updated app no longer depends on a second background activity launch that Android/Samsung can drop.
+- Keep the old `UpdateStatusActivity` component as a compatibility subclass of the MA screen so installer sessions created by already-installed 1.0.073 builds can still return directly to MA.
+- Update the direct callback and legacy-component instrumentation coverage; set install versionCode to 1247, above all previously published install and rollback codes.
+
 ## 1.0.073 development (2026-12-08)
 
 - Keep the staged, verified package until the relaunched MA process checks PackageManager and acknowledges that its installed version is current; do not erase recovery state merely because `startActivity` returned.

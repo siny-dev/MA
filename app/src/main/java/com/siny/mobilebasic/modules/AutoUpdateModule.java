@@ -13,6 +13,7 @@ import android.os.Build;
 import android.provider.Settings;
 
 import com.siny.mobilebasic.AppIdentity;
+import com.siny.mobilebasic.MainActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -341,11 +342,10 @@ public final class AutoUpdateModule {
                     try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
                         byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                     }
-                    // Preserve MA's historical completion path: PackageInstaller opens this
-                    // transparent status activity, which verifies installation and explicitly
-                    // relaunches MainActivity. Keep the Android 14+ PendingIntent background
-                    // launch opt-in so the callback can still be delivered after MA is stopped.
-                    Intent resultIntent=new Intent(context,UpdateStatusActivity.class)
+                    // Let PackageInstaller open the actual MA screen. A callback activity that
+                    // starts MainActivity in a second background launch can be silently blocked
+                    // by Android/Samsung after the installing process is stopped.
+                    Intent resultIntent=new Intent(context,MainActivity.class)
                             .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                             .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;

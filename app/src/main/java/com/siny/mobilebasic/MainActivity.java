@@ -71,7 +71,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** MA voice assistant with shared AutoUpdate and AutoSync modules. */
-public final class MainActivity extends Activity {
+public class MainActivity extends Activity {
     private static final int REQUEST_AUDIO = 41;
     private static final int REQUEST_IMPORT_API_BACKUP = 52;
     private AlertDialog settingsDialog;

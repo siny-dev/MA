@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.siny.mobilebasic.AppIdentity;
+import com.siny.mobilebasic.MainActivity;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -63,7 +64,7 @@ public final class AutoUpdateInstallIntegrationTest {
                 context.getPackageManager().getLaunchIntentForPackage(context.getPackageName()) != null);
     }
 
-    @Test public void successfulInstallerCallbackUsesHistoricalStatusActivityAndClearsVerifiedUpdate() throws Exception {
+    @Test public void successfulInstallerCallbackOpensMainActivityAndClearsVerifiedUpdate() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         SecureSettings settings = new SecureSettings(context, AppIdentity.APP_ID);
         assumeTrue("Refusing to overwrite an existing pending package.", settings.pendingUpdatePath().isEmpty());
@@ -73,11 +74,11 @@ public final class AutoUpdateInstallIntegrationTest {
         settings.setPendingUpdate("unused-installer-callback-test.apk", installedCode,
                 "callback-test", false);
         settings.markPendingUpdateInstallAttempted(sessionId);
-        Intent callback = new Intent(context, UpdateStatusActivity.class)
+        Intent callback = new Intent(context, MainActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS);
-        try (ActivityScenario<UpdateStatusActivity> scenario = ActivityScenario.launch(callback)) {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(callback)) {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             assertTrue("The successful update callback should clear its verified staged state.",
                     settings.pendingUpdatePath().isEmpty());

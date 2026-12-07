@@ -412,7 +412,7 @@ public final class AutoUpdateBaseFeedTest {
         }
     }
 
-    @Test public void updatedMainActivityAcknowledgesRelaunchBeforeStagedPackageIsCleared() throws Exception {
+    @Test public void packageInstallerCallbackOpensMainActivityDirectlyAndAcknowledgesInstalledVersion() throws Exception {
         assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
         android.content.pm.PackageInfo installed = context.getPackageManager().getPackageInfo(
                 context.getPackageName(), 0);
@@ -427,16 +427,15 @@ public final class AutoUpdateBaseFeedTest {
         settings.markPendingUpdateInstallAttempted(sessionId);
 
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
-        Instrumentation.ActivityMonitor mainMonitor = instrumentation.addMonitor(
-                MainActivity.class.getName(), null, false);
-        Intent callback = new Intent(context, UpdateStatusActivity.class)
+        Intent callback = new Intent(context, MainActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
                         android.content.pm.PackageInstaller.STATUS_SUCCESS);
-        try (ActivityScenario<UpdateStatusActivity> ignored = ActivityScenario.launch(callback)) {
-            android.app.Activity relaunched = instrumentation.waitForMonitorWithTimeout(mainMonitor, 5_000L);
-            assertNotNull("A verified installation must reopen MainActivity automatically.", relaunched);
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(callback)) {
+            instrumentation.waitForIdleSync();
+            scenario.onActivity(activity -> assertFalse("MA must remain visible after the installer callback.",
+                    activity.isFinishing()));
             long deadline = android.os.SystemClock.uptimeMillis() + 5_000L;
             while (!settings.pendingUpdatePath().isEmpty()
                     && android.os.SystemClock.uptimeMillis() < deadline) {
@@ -445,7 +444,37 @@ public final class AutoUpdateBaseFeedTest {
             assertTrue("The new MainActivity must acknowledge its verified installed version.",
                     settings.pendingUpdatePath().isEmpty());
         } finally {
-            instrumentation.removeMonitor(mainMonitor);
+            settings.clearPendingUpdate();
+        }
+    }
+
+    @Test public void callbackCreatedByOlderVersionOpensMaDirectly() throws Exception {
+        assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
+        android.content.pm.PackageInfo installed = context.getPackageManager().getPackageInfo(
+                context.getPackageName(), 0);
+        long installedCode = android.os.Build.VERSION.SDK_INT >= 28
+                ? installed.getLongVersionCode() : installed.versionCode;
+        int sessionId = 7244;
+        settings.save(previousServer, previousToken, "");
+        settings.setPendingUpdate("unused-legacy-callback-test.apk", installedCode,
+                "legacy-callback-test", false);
+        settings.markPendingUpdateInstallAttempted(sessionId);
+
+        // 1.0.073 and earlier stored this explicit component in the live installer session.
+        // The compatibility activity is now a full MA screen, so no second background launch
+        // is required after PackageInstaller sends its result.
+        Intent legacyCallback = new Intent(context, UpdateStatusActivity.class)
+                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
+                        android.content.pm.PackageInstaller.STATUS_SUCCESS);
+        try (ActivityScenario<UpdateStatusActivity> scenario = ActivityScenario.launch(legacyCallback)) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            scenario.onActivity(activity -> assertFalse("The legacy callback component must display the MA UI.",
+                    activity.isFinishing()));
+            assertTrue("The installed version must acknowledge and clear its staged update.",
+                    settings.pendingUpdatePath().isEmpty());
+        } finally {
             settings.clearPendingUpdate();
         }
     }
