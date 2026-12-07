@@ -1,3 +1,10 @@
+## 1.0.075 development (2026-12-08)
+
+- Restore the 1.0.031/1.0.040 PackageInstaller callback flow: a transparent, no-history callback receives the system result, verifies the installed package, and opens a fresh MA launcher task after install.
+- Grant PackageInstaller the Android-version-appropriate background activity launch mode, including `ALLOW_ALWAYS` on Android 16+.
+- Add an emulator regression that applies an update from the app's own installer callback and requires the newly installed MA process to return to the foreground without a host-side launch.
+- Set install versionCode to 1268, above the current stable and rollback catalog maximum of 1267.
+
 ## 1.0.074 development (2026-12-08)
 
 - Open the MA screen as the PackageInstaller result callback itself so the updated app no longer depends on a second background activity launch that Android/Samsung can drop.

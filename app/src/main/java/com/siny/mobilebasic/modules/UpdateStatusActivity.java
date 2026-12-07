@@ -1,19 +1,137 @@
 package com.siny.mobilebasic.modules;
 
-import com.siny.mobilebasic.MainActivity;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 
+import com.siny.mobilebasic.AppIdentity;
 
 /**
- * Compatibility entry point for PackageInstaller callbacks created by older MA versions.
- * Keep this component registered: existing install sessions target it explicitly. By making
- * the callback activity the MA screen itself, success no longer depends on a second
- * background startActivity call, which Android may silently block after installation.
+ * Transparent PackageInstaller callback. It returns to MA through a fresh launcher task
+ * after Android has finished replacing the package, including when Android stopped MA.
  */
-public final class UpdateStatusActivity extends MainActivity {
+public final class UpdateStatusActivity extends Activity {
     public static final String ACTION_INSTALL_RESULT = "com.siny.mobilebasic.INSTALL_RESULT";
+    private static final String TAG = "AutoUpdateInstall";
+    private static final int VERSION_CHECK_ATTEMPTS = 12;
+    private static final long VERSION_CHECK_DELAY_MS = 250L;
 
-    static boolean isCurrentInstallResult(boolean hasPendingUpdate, int callbackSessionId, int expectedSessionId) {
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private SecureSettings settings;
+    private int sessionId = -1;
+    private boolean finishedHandoff;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        settings = new SecureSettings(this, AppIdentity.APP_ID);
+        handle(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handle(intent);
+    }
+
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    private void handle(Intent intent) {
+        if (intent == null || !ACTION_INSTALL_RESULT.equals(intent.getAction())) {
+            finish();
+            return;
+        }
+
+        sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS,
+                PackageInstaller.STATUS_FAILURE);
+        boolean current = isCurrentInstallResult(
+                !settings.pendingUpdatePath().isEmpty(), sessionId,
+                settings.pendingUpdateInstallSessionId());
+
+        if (status == PackageInstaller.STATUS_SUCCESS && current) {
+            verifyInstallAndOpenMain(0);
+            return;
+        }
+
+        if (current) {
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                // Do not launch Android's confirmation UI from an automatic update callback.
+                settings.markPendingUpdateInstallFailure(false);
+            } else {
+                settings.markPendingUpdateInstallFailure(isTerminalInstallerFailure(status));
+            }
+        }
+        // Return the user to MA even for a stale callback or an installer failure.
+        openMainTask();
+    }
+
+    private void verifyInstallAndOpenMain(int attempt) {
+        if (finishedHandoff || isFinishing() || isDestroyed()) return;
+        if (sessionId != settings.pendingUpdateInstallSessionId()) {
+            openMainTask();
+            return;
+        }
+
+        long pendingVersion = settings.pendingUpdateVersionCode();
+        long installedVersion = installedVersionCode();
+        if (shouldClearAfterVerifiedInstall(installedVersion, pendingVersion)) {
+            new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
+            openMainTask();
+            return;
+        }
+
+        if (attempt + 1 < VERSION_CHECK_ATTEMPTS) {
+            handler.postDelayed(() -> verifyInstallAndOpenMain(attempt + 1), VERSION_CHECK_DELAY_MS);
+            return;
+        }
+
+        // Keep the verified APK and retry metadata if PackageManager has not caught up yet.
+        settings.markPendingUpdateInstallFailure(false);
+        Log.w(TAG, "PackageInstaller reported success but installed version is not visible yet; keeping update staged");
+        openMainTask();
+    }
+
+    private long installedVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (PackageManager.NameNotFoundException missing) {
+            return 0L;
+        }
+    }
+
+    private void openMainTask() {
+        if (finishedHandoff) return;
+        finishedHandoff = true;
+        handler.removeCallbacksAndMessages(null);
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            try {
+                startActivity(launch);
+            } catch (RuntimeException failure) {
+                Log.e(TAG, "Could not reopen MA after PackageInstaller callback", failure);
+            }
+        } else {
+            Log.e(TAG, "MA launcher activity is missing after package update");
+        }
+        finish();
+    }
+
+    static boolean isCurrentInstallResult(boolean hasPendingUpdate, int callbackSessionId,
+                                         int expectedSessionId) {
         return hasPendingUpdate && callbackSessionId >= 0 && callbackSessionId == expectedSessionId;
     }
 
@@ -35,5 +153,4 @@ public final class UpdateStatusActivity extends MainActivity {
                 || status == PackageInstaller.STATUS_FAILURE_INVALID
                 || status == PackageInstaller.STATUS_FAILURE_STORAGE;
     }
-
 }

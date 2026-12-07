@@ -342,10 +342,11 @@ public final class AutoUpdateModule {
                     try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
                         byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                     }
-                    // Let PackageInstaller open the actual MA screen. A callback activity that
-                    // starts MainActivity in a second background launch can be silently blocked
-                    // by Android/Samsung after the installing process is stopped.
-                    Intent resultIntent=new Intent(context,MainActivity.class)
+                    // Keep the historical transparent callback activity as the system entry
+                    // point. It verifies installation, then opens a fresh MA task while the
+                    // callback itself is foreground; launching MainActivity directly from the
+                    // system PendingIntent was dropped on some devices after package replacement.
+                    Intent resultIntent=new Intent(context,UpdateStatusActivity.class)
                             .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                             .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
@@ -383,8 +384,18 @@ public final class AutoUpdateModule {
         if (Build.VERSION.SDK_INT < 34) return null;
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setPendingIntentCreatorBackgroundActivityStartMode(
-                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                installerCallbackActivityStartMode(Build.VERSION.SDK_INT));
         return options;
+    }
+
+    static int installerCallbackActivityStartMode(int sdkInt) {
+        if (sdkInt >= 36) {
+            // Android 16 deprecated ALLOWED. PackageInstaller is a privileged system sender,
+            // so explicitly grant the callback the mode that permits its foreground handoff.
+            return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS;
+        }
+        if (sdkInt >= 34) return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
+        return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED;
     }
 
     static int userActionRequirement(int sdkInt) {

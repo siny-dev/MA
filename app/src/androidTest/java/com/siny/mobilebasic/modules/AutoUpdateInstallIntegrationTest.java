@@ -1,5 +1,7 @@
 package com.siny.mobilebasic.modules;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -34,7 +36,7 @@ public final class AutoUpdateInstallIntegrationTest {
         ActivityOptions options = AutoUpdateModule.installerCallbackActivityOptions();
         assertNotNull("The PackageInstaller callback must explicitly grant its activity launch.", options);
         assertEquals("The callback must permit PackageInstaller to reopen MA after the app process stops.",
-                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
                 options.getPendingIntentCreatorBackgroundActivityStartMode());
     }
 
@@ -74,15 +76,23 @@ public final class AutoUpdateInstallIntegrationTest {
         settings.setPendingUpdate("unused-installer-callback-test.apk", installedCode,
                 "callback-test", false);
         settings.markPendingUpdateInstallAttempted(sessionId);
-        Intent callback = new Intent(context, MainActivity.class)
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(
+                MainActivity.class.getName(), null, false);
+        Intent callback = new Intent(context, UpdateStatusActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
-                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS);
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(callback)) {
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            instrumentation.startActivitySync(callback);
+            Activity main = instrumentation.waitForMonitorWithTimeout(monitor, 3_000L);
+            instrumentation.waitForIdleSync();
+            assertNotNull("The PackageInstaller callback must reopen MA after the package changes.", main);
             assertTrue("The successful update callback should clear its verified staged state.",
                     settings.pendingUpdatePath().isEmpty());
         } finally {
+            instrumentation.removeMonitor(monitor);
             settings.clearPendingUpdate();
         }
     }

@@ -4,11 +4,25 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.app.ActivityOptions;
 import android.content.pm.PackageInstaller;
 
 import org.junit.Test;
 
 public final class AutoUpdateInstallPolicyTest {
+    @Test public void installerCallbackUsesAndroid16PrivilegedSenderMode() {
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED,
+                AutoUpdateModule.installerCallbackActivityStartMode(33));
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                AutoUpdateModule.installerCallbackActivityStartMode(34));
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                AutoUpdateModule.installerCallbackActivityStartMode(35));
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
+                AutoUpdateModule.installerCallbackActivityStartMode(36));
+        assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
+                AutoUpdateModule.installerCallbackActivityStartMode(37));
+    }
+
     @Test public void updaterRequestsNoUserActionOnAndroid12AndNewer() {
         assertEquals(-1, AutoUpdateModule.userActionRequirement(30));
         assertEquals(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,

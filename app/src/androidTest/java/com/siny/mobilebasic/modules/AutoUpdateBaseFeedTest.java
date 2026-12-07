@@ -3,6 +3,7 @@ package com.siny.mobilebasic.modules;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.os.Bundle;
 import android.view.View;
@@ -461,20 +462,25 @@ public final class AutoUpdateBaseFeedTest {
         settings.markPendingUpdateInstallAttempted(sessionId);
 
         // 1.0.073 and earlier stored this explicit component in the live installer session.
-        // The compatibility activity is now a full MA screen, so no second background launch
-        // is required after PackageInstaller sends its result.
+        // Keep it as the transparent callback and verify that it reopens the MA launcher task.
         Intent legacyCallback = new Intent(context, UpdateStatusActivity.class)
                 .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 .putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS,
-                        android.content.pm.PackageInstaller.STATUS_SUCCESS);
-        try (ActivityScenario<UpdateStatusActivity> scenario = ActivityScenario.launch(legacyCallback)) {
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-            scenario.onActivity(activity -> assertFalse("The legacy callback component must display the MA UI.",
-                    activity.isFinishing()));
+                        android.content.pm.PackageInstaller.STATUS_SUCCESS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor mainMonitor = instrumentation.addMonitor(
+                MainActivity.class.getName(), null, false);
+        try {
+            instrumentation.startActivitySync(legacyCallback);
+            Activity main = instrumentation.waitForMonitorWithTimeout(mainMonitor, 3_000L);
+            instrumentation.waitForIdleSync();
+            assertNotNull("The legacy PackageInstaller callback must reopen MA.", main);
             assertTrue("The installed version must acknowledge and clear its staged update.",
                     settings.pendingUpdatePath().isEmpty());
         } finally {
+            instrumentation.removeMonitor(mainMonitor);
             settings.clearPendingUpdate();
         }
     }

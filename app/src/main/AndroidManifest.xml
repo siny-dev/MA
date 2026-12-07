@@ -28,6 +28,9 @@
         </activity>
         <activity
             android:name=".modules.UpdateStatusActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
             android:exported="false" />
         <service
             android:name=".modules.SyncJobService"
