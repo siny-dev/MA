@@ -7,13 +7,11 @@ import android.content.pm.PackageInstaller;
 import org.junit.Test;
 
 public final class AutoUpdateInstallPolicyTest {
-    @Test public void updaterRequestsSilentInstallOnlyWhenAndroidPermissionIsPresent() {
-        assertEquals(-1, AutoUpdateModule.userActionRequirement(30, true));
+    @Test public void updaterRequestsNoUserActionOnAndroid12AndNewer() {
+        assertEquals(-1, AutoUpdateModule.userActionRequirement(30));
         assertEquals(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,
-                AutoUpdateModule.userActionRequirement(31, true));
-        assertEquals(-1,
-                AutoUpdateModule.userActionRequirement(31, false));
+                AutoUpdateModule.userActionRequirement(31));
         assertEquals(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,
-                AutoUpdateModule.userActionRequirement(35, true));
+                AutoUpdateModule.userActionRequirement(35));
     }
 }

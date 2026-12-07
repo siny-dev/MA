@@ -436,23 +436,26 @@ public final class AutoUpdateBaseFeedTest {
     }
 
     @Test public void appDeclaresAndroidSilentSelfUpdateCapability() {
-        assertEquals("MA must request Android's self-update permission.",
-                android.content.pm.PackageManager.PERMISSION_GRANTED,
-                context.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"));
         try {
             android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(
                     context.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS);
             boolean canRequestInstall = false;
+            boolean declaresNoUserActionUpdate = false;
             if (info.requestedPermissions != null) {
                 for (String permission : info.requestedPermissions) {
                     if ("android.permission.REQUEST_INSTALL_PACKAGES".equals(permission)) {
                         canRequestInstall = true;
-                        break;
                     }
+                    if ("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION".equals(permission))
+                        declaresNoUserActionUpdate = true;
                 }
             }
             assertTrue("MA must declare REQUEST_INSTALL_PACKAGES before it can reach Android's install flow.",
                     canRequestInstall);
+            assertTrue("MA must declare Android's no-user-action self-update capability.",
+                    declaresNoUserActionUpdate);
+            assertTrue("MA must meet Android 15's target SDK threshold for no-user-action updates.",
+                    info.applicationInfo.targetSdkVersion >= 33);
             android.content.Intent permissionSettings = AutoUpdateModule.createInstallPermissionSettingsIntent(context);
             assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     permissionSettings.getAction());

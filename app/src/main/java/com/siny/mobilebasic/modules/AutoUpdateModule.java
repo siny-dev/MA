@@ -331,7 +331,7 @@ public final class AutoUpdateModule {
             PackageInstaller installer=context.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(context.getPackageName());params.setSize(apk.length());
-            configureUserActionRequirement(params, context);
+            configureUserActionRequirement(params);
             int sessionId=-1;
             try{
                 sessionId=installer.createSession(params);
@@ -387,18 +387,16 @@ public final class AutoUpdateModule {
         return options;
     }
 
-    static int userActionRequirement(boolean hasUpdateWithoutUserActionPermission) {
-        return userActionRequirement(Build.VERSION.SDK_INT, hasUpdateWithoutUserActionPermission);
+    static int userActionRequirement(int sdkInt) {
+        // Request an eligible self-update without an app-level confirmation. Android checks
+        // the manifest declaration, installer state, target SDK, and update ownership itself.
+        // Treating UPDATE_PACKAGES_WITHOUT_USER_ACTION as a runtime grant incorrectly skipped
+        // this request and made PackageInstaller fall back to its confirmation screen.
+        return sdkInt < 31 ? -1 : PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED;
     }
 
-    static int userActionRequirement(int sdkInt, boolean hasUpdateWithoutUserActionPermission) {
-        if (sdkInt < 31 || !hasUpdateWithoutUserActionPermission) return -1;
-        return PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED;
-    }
-
-    private static void configureUserActionRequirement(PackageInstaller.SessionParams params, Context context) {
-        int requirement = userActionRequirement(context.checkSelfPermission(
-                "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") == PackageManager.PERMISSION_GRANTED);
+    private static void configureUserActionRequirement(PackageInstaller.SessionParams params) {
+        int requirement = userActionRequirement(Build.VERSION.SDK_INT);
         if (requirement < 0) return;
         try {
             params.setRequireUserAction(requirement);

@@ -1,3 +1,8 @@
+## 1.0.070 development (2026-12-07)
+
+- Always request Android's no-user-action self-update path on Android 12+ instead of incorrectly treating `UPDATE_PACKAGES_WITHOUT_USER_ACTION` as a runtime permission grant. Android still enforces its own eligibility checks; eligible updates install without MA's confirmation prompt and return through the relaunch callback.
+- Set install versionCode to 1173, above every installable version in the current stable and rollback feed.
+
 ## 1.0.069 development (2026-12-07)
 
 - Keep an Android-verified update package staged when PackageInstaller requests user action instead of launching installer/settings UI; leave the update retryable for the scheduled updater.
