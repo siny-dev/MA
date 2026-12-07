@@ -1,3 +1,10 @@
+## 1.0.072 development (2026-12-08)
+
+- Keep verified update packages eligible for automatic recovery instead of abandoning retries after three install attempts.
+- Use a 10-minute exponential retry delay capped at six hours; active installer sessions, missing install permission, and terminal installer failures still prevent duplicate or unsafe retries.
+- Add regression coverage for increasing retry delays, the six-hour ceiling, clock changes, legacy retry metadata, and recovery after repeated transient failures.
+- Set install versionCode to 1208, above every installable version in the current stable and rollback feed.
+
 ## 1.0.071 development (2026-12-07)
 
 - After PackageInstaller confirms a successful update, wait briefly for PackageManager to report the installed version, then launch a fresh MainActivity task and clear the old task so MA opens on the newly installed code.

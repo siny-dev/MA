@@ -306,22 +306,34 @@ public final class AutoUpdateBaseFeedTest {
                 UpdateJobService.shouldCheckRemoteUpdate(false, true));
     }
 
-    @Test public void pendingInstallerRetryIsBoundedAndDoesNotDuplicateActiveSessions() {
+    @Test public void pendingInstallerRetryUsesBackoffAndNeverStrandsVerifiedPackage() {
         long now = 100L * 60L * 60L * 1000L;
-        long delay = AutoUpdateModule.PENDING_INSTALL_RETRY_DELAY_MS;
-        int limit = AutoUpdateModule.MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS;
+        long firstDelay = AutoUpdateModule.pendingInstallRetryDelayMs(1);
+        long secondDelay = AutoUpdateModule.pendingInstallRetryDelayMs(2);
         assertTrue("A fresh verified package must be installable.",
                 AutoUpdateModule.shouldRetryPendingInstall(false, 0L, 0, false, false, false, now));
         assertFalse("An active Android installer session must not be duplicated.",
-                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay * 2, 1, false, false, true, now));
-        assertFalse("Automatic retries must not open the installer before the backoff expires.",
-                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay + 1, 1, false, false, false, now));
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - firstDelay * 2, 1, false, false, true, now));
+        assertFalse("Automatic retries must not start before the backoff expires.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - firstDelay + 1, 1, false, false, false, now));
         assertTrue("An expired attempt must be retried automatically.",
-                AutoUpdateModule.shouldRetryPendingInstall(true, now - delay, 1, false, false, false, now));
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - firstDelay, 1, false, false, false, now));
+        assertEquals("Retries should back off exponentially.", firstDelay * 2L, secondDelay);
+        assertFalse("The second retry must also respect its longer backoff.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - secondDelay + 1, 2, false, false, false, now));
+        assertTrue("A later retry resumes automatically after its backoff.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, now - secondDelay, 2, false, false, false, now));
         assertTrue("A device clock moving backward must not strand a verified package.",
-                AutoUpdateModule.shouldRetryPendingInstall(true, now + delay, 1, false, false, false, now));
-        assertFalse("A legacy attempted flag cannot bypass the bounded retry limit.",
-                AutoUpdateModule.shouldRetryPendingInstall(true, 0L, limit, false, false, false, now));
+                AutoUpdateModule.shouldRetryPendingInstall(true, now + firstDelay, 1, false, false, false, now));
+        assertEquals("Long failures must reach a finite six-hour retry ceiling.",
+                AutoUpdateModule.PENDING_INSTALL_RETRY_MAX_DELAY_MS,
+                AutoUpdateModule.pendingInstallRetryDelayMs(30));
+        assertTrue("A verified package must remain eligible after many transient failures.",
+                AutoUpdateModule.shouldRetryPendingInstall(true,
+                        now - AutoUpdateModule.PENDING_INSTALL_RETRY_MAX_DELAY_MS, 30,
+                        false, false, false, now));
+        assertTrue("Old installations with incomplete retry metadata must recover.",
+                AutoUpdateModule.shouldRetryPendingInstall(true, 0L, 30, false, false, false, now));
         assertFalse("Android install permission must be handled before retrying.",
                 AutoUpdateModule.shouldRetryPendingInstall(false, 0L, 0, false, true, false, now));
         assertFalse("A terminal installer failure must wait for a deliberate user retry.",
@@ -411,7 +423,7 @@ public final class AutoUpdateBaseFeedTest {
             settings.setPendingUpdate("unused-staged-package.apk", 777L, "9.9.9", false);
             settings.markPendingUpdateInstallAttempted(sessionId);
             long retryAt = settings.pendingUpdateInstallAttemptedAt()
-                    + AutoUpdateModule.PENDING_INSTALL_RETRY_DELAY_MS;
+                    + AutoUpdateModule.pendingInstallRetryDelayMs(settings.pendingUpdateInstallAttemptCount());
             assertTrue("A due retry should clear the orphaned session before starting again.",
                     AutoUpdateModule.preparePendingInstallRetry(context, settings, retryAt));
             assertEquals("Retry preparation should release the old installer session.", -1,

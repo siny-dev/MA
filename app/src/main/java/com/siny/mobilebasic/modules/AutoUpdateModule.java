@@ -412,18 +412,31 @@ public final class AutoUpdateModule {
                 .setData(Uri.parse("package:" + context.getPackageName()));
     }
 
-    static final int MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS = 3;
-    static final long PENDING_INSTALL_RETRY_DELAY_MS = 30L * 60L * 1000L;
+    static final long PENDING_INSTALL_RETRY_BASE_DELAY_MS = 10L * 60L * 1000L;
+    static final long PENDING_INSTALL_RETRY_MAX_DELAY_MS = 6L * 60L * 60L * 1000L;
+
+    static long pendingInstallRetryDelayMs(int attemptCount) {
+        if (attemptCount <= 1) return PENDING_INSTALL_RETRY_BASE_DELAY_MS;
+        int shift = Math.min(attemptCount - 1, 10);
+        long delay;
+        try {
+            delay = Math.multiplyExact(PENDING_INSTALL_RETRY_BASE_DELAY_MS, 1L << shift);
+        } catch (ArithmeticException overflow) {
+            delay = PENDING_INSTALL_RETRY_MAX_DELAY_MS;
+        }
+        return Math.min(delay, PENDING_INSTALL_RETRY_MAX_DELAY_MS);
+    }
 
     static boolean shouldRetryPendingInstall(boolean attempted, long attemptedAt, int attemptCount,
                                              boolean blocked, boolean awaitingPermission,
                                              boolean activeSession, long now) {
         if (blocked || awaitingPermission || activeSession) return false;
-        if (!attempted) return attemptCount < MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS;
-        if (attemptCount >= MAX_AUTOMATIC_PENDING_INSTALL_ATTEMPTS) return false;
-        // Old installs only persisted the attempted flag; give them one safe recovery retry.
+        if (!attempted) return true;
+        // Legacy installs persisted an attempted flag without a timestamp. Do not strand
+        // a verified package just because the old retry bookkeeping is incomplete.
         if (attemptedAt <= 0L) return true;
-        return now < attemptedAt || now - attemptedAt >= PENDING_INSTALL_RETRY_DELAY_MS;
+        if (now < attemptedAt) return true;
+        return now - attemptedAt >= pendingInstallRetryDelayMs(Math.max(1, attemptCount));
     }
 
     public static boolean shouldRetryPendingInstall(Context context, SecureSettings settings, long now) {
