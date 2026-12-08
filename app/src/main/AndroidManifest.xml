@@ -32,6 +32,9 @@
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:exported="false" />
+        <receiver
+            android:name=".modules.UpdateInstallResultReceiver"
+            android:exported="false" />
         <service
             android:name=".modules.SyncJobService"
             android:exported="false"

@@ -1,3 +1,10 @@
+## 1.0.078 development (2026-12-08)
+
+- Explicitly relaunch MA from the foreground PackageInstaller callback after a verified update, even when Android removed the previous MA task.
+- Apply system-bar and display-cutout insets to the home layout, move the MA title clear of the top camera area, and keep the installed version visible beneath the English subtitle.
+- Add callback regression coverage that requires MA to open with no existing task underneath the installer callback.
+- Advance versionCode to 1337, above the current stable and rollback catalog maximum of 1336.
+
 ## 1.0.077 development (2026-12-08)
 
 - Show the installed MA version beneath “Mother’s Assistant” on the home screen so the active build is immediately visible.

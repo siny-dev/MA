@@ -9,10 +9,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import threading
 import time
+
+# Keep Windows console encoding errors from masking the actual AVD failure.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -602,54 +607,55 @@ def main() -> int:
                                          text=True, encoding="utf-8", errors="replace")
                 if "Success" not in removed.stdout:
                     raise RuntimeError("Could not reset the disposable AVD after the stable/candidate pair check.")
-            env = base_env.copy()
-            env["LOCAL_UPDATE_MANIFEST_URL"] = f"http://127.0.0.1:{PORT}/manifest"
-            env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
-            env["LOCAL_FORCE_VERSION"] = FORCED_OLD_VERSION
-            env["LOCAL_FORCE_VERSION_CODE"] = str(FORCED_INSTALL_CODE)
-            env["LOCAL_UPDATE_TEST_CLASS"] = (
-                "com.siny.mobilebasic.modules.AutoUpdateBaseFeedTest"
-            )
-            run(adb("logcat", "-c"))
-            try:
-                run(["build-mobile.cmd", "instrumented"], env=env)
-            except subprocess.CalledProcessError:
-                diagnostics = subprocess.run(
-                    adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
-                        "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
-                    check=False, capture_output=True, text=True, encoding="utf-8",
-                    errors="replace",
-                ).stdout
-                if diagnostics.strip():
-                    print("AutoUpdate emulator test diagnostics:\n" + diagnostics)
-                raise
-            log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
-                                     "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
-                                 check=True, capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace").stdout
-            if not re.search(r"run finished: \d+ tests, 0 failed, 0 ignored", log):
-                raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
-            if "PackageInstaller state: needs-permission" not in log:
-                raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")
-            if "Forced old-source PackageInstaller state:" not in log:
-                raise RuntimeError("The forced older-source package did not reach Android's installer boundary.")
-            if "Automatic launch update reached Android permission gate" not in log:
-                raise RuntimeError("The base app did not automatically check and stage its launch update.\n"
-                                   + log)
-            run(adb("shell", "am", "force-stop", PACKAGE), check=False)
-            install = subprocess.run(adb("install", "-r", str(forced_candidate)), cwd=ROOT,
+            if os.environ.get("MA_AUTOUPDATE_RELAUNCH_ONLY") != "1":
+                env = base_env.copy()
+                env["LOCAL_UPDATE_MANIFEST_URL"] = f"http://127.0.0.1:{PORT}/manifest"
+                env["LOCAL_UPDATE_VERSION_CODE"] = str(NEXT_CODE)
+                env["LOCAL_FORCE_VERSION"] = FORCED_OLD_VERSION
+                env["LOCAL_FORCE_VERSION_CODE"] = str(FORCED_INSTALL_CODE)
+                env["LOCAL_UPDATE_TEST_CLASS"] = (
+                    "com.siny.mobilebasic.modules.AutoUpdateBaseFeedTest"
+                )
+                run(adb("logcat", "-c"))
+                try:
+                    run(["build-mobile.cmd", "instrumented"], env=env)
+                except subprocess.CalledProcessError:
+                    diagnostics = subprocess.run(
+                        adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
+                            "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
+                        check=False, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace",
+                    ).stdout
+                    if diagnostics.strip():
+                        print("AutoUpdate emulator test diagnostics:\n" + diagnostics)
+                    raise
+                log = subprocess.run(adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
+                                         "AutoUpdateDiag", "AutoUpdateInstall", "UpdateStatusActivity"),
                                      check=True, capture_output=True, text=True, encoding="utf-8",
-                                     errors="replace")
-            if "Success" not in install.stdout:
-                raise RuntimeError("Android did not accept the forced older-source package: " + install.stdout)
-            installed = subprocess.run(adb("shell", "dumpsys", "package", PACKAGE), cwd=ROOT,
-                                       check=True, capture_output=True, text=True, encoding="utf-8",
-                                       errors="replace").stdout
-            installed_code = re.search(r"\bversionCode=(\d+)\b", installed)
-            installed_name = re.search(r"\bversionName=([^\s]+)", installed)
-            if (not installed_code or int(installed_code.group(1)) != FORCED_INSTALL_CODE
-                    or not installed_name or installed_name.group(1) != FORCED_OLD_VERSION):
-                raise RuntimeError("Installed AVD package is not the selected old source with a higher install code.")
+                                     errors="replace").stdout
+                if not re.search(r"run finished: \d+ tests, 0 failed, 0 ignored", log):
+                    raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
+                if "PackageInstaller state: needs-permission" not in log:
+                    raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")
+                if "Forced old-source PackageInstaller state:" not in log:
+                    raise RuntimeError("The forced older-source package did not reach Android's installer boundary.")
+                if "Automatic launch update reached Android permission gate" not in log:
+                    raise RuntimeError("The base app did not automatically check and stage its launch update.\n"
+                                       + log)
+                run(adb("shell", "am", "force-stop", PACKAGE), check=False)
+                install = subprocess.run(adb("install", "-r", str(forced_candidate)), cwd=ROOT,
+                                         check=True, capture_output=True, text=True, encoding="utf-8",
+                                         errors="replace")
+                if "Success" not in install.stdout:
+                    raise RuntimeError("Android did not accept the forced older-source package: " + install.stdout)
+                installed = subprocess.run(adb("shell", "dumpsys", "package", PACKAGE), cwd=ROOT,
+                                           check=True, capture_output=True, text=True, encoding="utf-8",
+                                           errors="replace").stdout
+                installed_code = re.search(r"\bversionCode=(\d+)\b", installed)
+                installed_name = re.search(r"\bversionName=([^\s]+)", installed)
+                if (not installed_code or int(installed_code.group(1)) != FORCED_INSTALL_CODE
+                        or not installed_name or installed_name.group(1) != FORCED_OLD_VERSION):
+                    raise RuntimeError("Installed AVD package is not the selected old source with a higher install code.")
             run_launcher_to_installed_update(adb, baseline, temp, base_env)
             update_flow_passed = True
         finally:

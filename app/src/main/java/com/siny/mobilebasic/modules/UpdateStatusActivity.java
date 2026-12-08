@@ -14,8 +14,8 @@ import android.util.Log;
 import com.siny.mobilebasic.AppIdentity;
 
 /**
- * Transparent PackageInstaller callback. It returns through the existing MA task after
- * Android has finished replacing the package, including when Android stopped MA.
+ * Transparent PackageInstaller callback. It explicitly opens MA after Android has
+ * finished replacing the package, including when package replacement removed its old task.
  */
 public final class UpdateStatusActivity extends Activity {
     public static final String ACTION_INSTALL_RESULT = "com.siny.mobilebasic.INSTALL_RESULT";
@@ -71,17 +71,13 @@ public final class UpdateStatusActivity extends Activity {
                 settings.markPendingUpdateInstallFailure(isTerminalInstallerFailure(status));
             }
         }
-        // The installer callback is launched above the existing MA task. Finish it so
-        // Android restores that task and recreates MainActivity with the newly installed
-        // package. Starting a second launcher task from this background callback is
-        // blocked by some Android/Samsung builds even when startActivity() returns.
-        returnToExistingMainTask();
+        openMainTask();
     }
 
     private void verifyInstallAndReturnToMain(int attempt) {
         if (finishedHandoff || isFinishing() || isDestroyed()) return;
         if (sessionId != settings.pendingUpdateInstallSessionId()) {
-            returnToExistingMainTask();
+            openMainTask();
             return;
         }
 
@@ -89,8 +85,8 @@ public final class UpdateStatusActivity extends Activity {
         long installedVersion = installedVersionCode();
         if (shouldClearAfterVerifiedInstall(installedVersion, pendingVersion)) {
             new AutoUpdateModule(this, settings).clearPendingUpdateAfterSuccess();
-            Log.i(TAG, "Installed version verified; returning to existing MA task");
-            returnToExistingMainTask();
+            Log.i(TAG, "Installed version verified; launching updated MA");
+            openMainTask();
             return;
         }
 
@@ -102,7 +98,7 @@ public final class UpdateStatusActivity extends Activity {
         // Keep the verified APK and retry metadata if PackageManager has not caught up yet.
         settings.markPendingUpdateInstallFailure(false);
         Log.w(TAG, "PackageInstaller reported success but installed version is not visible yet; keeping update staged");
-        returnToExistingMainTask();
+        openMainTask();
     }
 
     private long installedVersionCode() {
@@ -114,11 +110,27 @@ public final class UpdateStatusActivity extends Activity {
         }
     }
 
-    private void returnToExistingMainTask() {
+    private void openMainTask() {
         if (finishedHandoff) return;
         finishedHandoff = true;
         handler.removeCallbacksAndMessages(null);
-        Log.i(TAG, "Finishing installer callback to restore the existing MA task");
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            try {
+                // The package replacement can remove MA's previous task on some devices.
+                // The installer callback is the foreground handoff point, so explicitly
+                // launch the installed app instead of assuming an old task still exists.
+                startActivity(launch);
+                Log.i(TAG, "Launched MA after PackageInstaller callback");
+            } catch (RuntimeException failure) {
+                Log.e(TAG, "Could not reopen MA after PackageInstaller callback", failure);
+            }
+        } else {
+            Log.e(TAG, "MA launcher activity is missing after package update");
+        }
         finish();
     }
 

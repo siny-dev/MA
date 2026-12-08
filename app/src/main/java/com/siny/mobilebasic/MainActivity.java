@@ -254,7 +254,8 @@ public class MainActivity extends Activity {
         LinearLayout brand = new LinearLayout(this);
         brand.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         brand.setOrientation(LinearLayout.VERTICAL);
-        brand.setPadding(0, dp(32), 0, 0);
+        // Keep the brand below the status bar and camera cutout; the outer insets are applied to screen below.
+        brand.setPadding(0, dp(12), 0, 0);
         TextView title = new TextView(this);
         title.setText("MA");
         title.setTextSize(40);
@@ -272,7 +273,7 @@ public class MainActivity extends Activity {
         brand.addView(subtitle, subtitleParams);
         TextView versionLabel = new TextView(this);
         versionLabel.setText("버전 " + installedVersionName());
-        versionLabel.setTextSize(12);
+        versionLabel.setTextSize(14);
         versionLabel.setTextColor(0xff718087);
         versionLabel.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams versionParams = new LinearLayout.LayoutParams(-2, -2);
@@ -352,7 +353,37 @@ public class MainActivity extends Activity {
         taxi.setOnClickListener(v -> openKakaoTaxi());
         screen.addView(root, new FrameLayout.LayoutParams(-1, -1));
         screen.addView(taxi, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END));
+        screen.setOnApplyWindowInsetsListener((view, insets) -> {
+            int insetLeft;
+            int insetTop;
+            int insetRight;
+            int insetBottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars()
+                                | android.view.WindowInsets.Type.displayCutout());
+                insetLeft = safe.left;
+                insetTop = safe.top;
+                insetRight = safe.right;
+                insetBottom = safe.bottom;
+            } else {
+                insetLeft = insets.getSystemWindowInsetLeft();
+                insetTop = insets.getSystemWindowInsetTop();
+                insetRight = insets.getSystemWindowInsetRight();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                    insetLeft = Math.max(insetLeft, insets.getDisplayCutout().getSafeInsetLeft());
+                    insetTop = Math.max(insetTop, insets.getDisplayCutout().getSafeInsetTop());
+                    insetRight = Math.max(insetRight, insets.getDisplayCutout().getSafeInsetRight());
+                    insetBottom = Math.max(insetBottom, insets.getDisplayCutout().getSafeInsetBottom());
+                }
+            }
+            int edge = dp(8);
+            view.setPadding(edge + insetLeft, edge + insetTop, edge + insetRight, edge + insetBottom);
+            return insets;
+        });
         setContentView(screen);
+        screen.requestApplyInsets();
         syncMandatoryUpdateGate();
     }
 
