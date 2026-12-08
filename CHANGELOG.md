@@ -2,7 +2,7 @@
 
 - Show the installed MA version beneath “Mother’s Assistant” on the home screen so the active build is immediately visible.
 - Lower the MA brand block to clear the camera/status area on phones with a centered front camera.
-- Advance versionCode to 1291, above the current stable and rollback catalog maximum of 1290.
+- Advance versionCode to 1313, above the current rollback catalog maximum of 1312.
 
 ## 1.0.076 development (2026-12-08)
 
