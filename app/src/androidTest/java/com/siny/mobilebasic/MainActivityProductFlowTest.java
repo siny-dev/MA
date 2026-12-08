@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class MainActivityProductFlowTest {
-    @Test public void homeRendersApprovedControlsAndMicPressOpensConfigurationWhenKeysAreMissing() {
+    @Test public void homeRendersBrandVersionAndApprovedControlsAndMicPressOpensConfigurationWhenKeysAreMissing() throws Exception {
         android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         SharedPreferences preferences = instrumentation.getTargetContext()
                 .getSharedPreferences("mobile_basic_settings", Activity.MODE_PRIVATE);
@@ -58,10 +58,16 @@ public final class MainActivityProductFlowTest {
 
             TextView title = findText(activity.getWindow().getDecorView(), "MA");
             TextView subtitle = findText(activity.getWindow().getDecorView(), "Mother’s Assistant");
+            String installedVersion = instrumentation.getTargetContext().getPackageManager()
+                    .getPackageInfo(instrumentation.getTargetContext().getPackageName(), 0).versionName;
+            TextView version = findText(activity.getWindow().getDecorView(), "버전 " + installedVersion);
             TextView microphone = findText(activity.getWindow().getDecorView(), "말하기");
             TextView taxi = findText(activity.getWindow().getDecorView(), "🚕");
             assertNotNull("MA brand should be visible", title);
             assertNotNull("assistant subtitle should be visible", subtitle);
+            assertNotNull("installed version should be visible under the assistant subtitle", version);
+            assertTrue("version label should follow the assistant subtitle", version.getTop() > subtitle.getTop());
+            assertTrue("MA title should be lowered clear of the camera/status area", title.getTop() >= 24);
             assertNotNull("held microphone control should be visible", microphone);
             assertNotNull("small taxi shortcut should be visible", taxi);
 

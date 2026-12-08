@@ -254,6 +254,7 @@ public class MainActivity extends Activity {
         LinearLayout brand = new LinearLayout(this);
         brand.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setPadding(0, dp(32), 0, 0);
         TextView title = new TextView(this);
         title.setText("MA");
         title.setTextSize(40);
@@ -269,6 +270,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-2, -2);
         subtitleParams.topMargin = dp(4);
         brand.addView(subtitle, subtitleParams);
+        TextView versionLabel = new TextView(this);
+        versionLabel.setText("버전 " + installedVersionName());
+        versionLabel.setTextSize(12);
+        versionLabel.setTextColor(0xff718087);
+        versionLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams versionParams = new LinearLayout.LayoutParams(-2, -2);
+        versionParams.topMargin = dp(2);
+        brand.addView(versionLabel, versionParams);
         header.addView(brand, new FrameLayout.LayoutParams(-1, dp(136), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         Button settingsButton = new Button(this);
@@ -1813,10 +1822,22 @@ public class MainActivity extends Activity {
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             long code = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            return (info.versionName == null ? "unknown" : info.versionName) + " (versionCode " + code + ")";
+            return installedVersionName(info) + " (versionCode " + code + ")";
         } catch (Exception e) {
             return "설치 버전을 확인할 수 없습니다.";
         }
+    }
+
+    private String installedVersionName() {
+        try {
+            return installedVersionName(getPackageManager().getPackageInfo(getPackageName(), 0));
+        } catch (Exception e) {
+            return "확인할 수 없음";
+        }
+    }
+
+    private static String installedVersionName(PackageInfo info) {
+        return info.versionName == null ? "unknown" : info.versionName;
     }
 
     private boolean isDebugBuild() {
