@@ -766,11 +766,11 @@ def main() -> int:
                                      errors="replace").stdout
                 if not re.search(r"run finished: \d+ tests, 0 failed, 0 ignored", log):
                     raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
-                if "PackageInstaller state: needs-permission" not in log:
-                    raise RuntimeError("Clean AVD did not exercise Android's update-install permission boundary.")
+                if "PackageInstaller state: needs-relaunch-access" not in log:
+                    raise RuntimeError("Clean AVD did not exercise Android's background-relaunch permission boundary.")
                 if "Forced old-source PackageInstaller state:" not in log:
                     raise RuntimeError("The forced older-source package did not reach Android's installer boundary.")
-                if "Automatic launch update reached Android permission gate" not in log:
+                if not re.search(r"Automatic launch update reached Android(?:'s relaunch)? permission gate", log):
                     raise RuntimeError("The base app did not automatically check and stage its launch update.\n"
                                        + log)
                 run(adb("shell", "am", "force-stop", PACKAGE), check=False)
