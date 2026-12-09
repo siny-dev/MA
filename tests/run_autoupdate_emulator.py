@@ -378,7 +378,10 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
     # then MA's app-specific page. Back out until MA itself is foregrounded so
     # its onResume permission-return handler performs the installation.
     returned_to_ma = False
-    for _ in range(3):
+    for _ in range(12):
+        if installed_version_code(adb_command()) == NEXT_CODE:
+            returned_to_ma = True
+            break
         activity_state = subprocess.run(
             adb_command("shell", "dumpsys", "activity", "activities"), check=False,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
@@ -388,7 +391,8 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                      activity_state):
             returned_to_ma = True
             break
-        run(adb_command("shell", "input", "keyevent", "4"))
+        if re.search(r"(?:topResumedActivity|mResumedActivity).*?com\.android\.settings/", activity_state):
+            run(adb_command("shell", "input", "keyevent", "4"))
         time.sleep(0.7)
     if not returned_to_ma:
         activity_state = subprocess.run(
