@@ -714,7 +714,42 @@ def main() -> int:
                 )
                 run(adb("logcat", "-c"))
                 try:
-                    run(["build-mobile.cmd", "instrumented"], env=env)
+                    # Gradle's connectedDebugAndroidTest broadcasts to every connected
+                    # emulator. Build the APKs separately, then invoke instrumentation
+                    # through this runner's serial-pinned adb command so a user's other
+                    # emulator is never modified or used as a test target.
+                    run(["build-mobile.cmd", "instrumented-artifacts"], env=env)
+                    test_artifacts = ROOT / "app" / "build" / "outputs" / "avd-instrumentation"
+                    run(adb("install", "-r", str(test_artifacts / "app-debug.apk")))
+                    run(adb("install", "-r", str(test_artifacts / "app-debug-androidTest.apk")))
+                    run(adb("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
+                    run(adb("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "deny"))
+                    instruments = subprocess.run(
+                        adb("shell", "pm", "list", "instrumentation"), check=True,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    ).stdout
+                    component_match = re.search(
+                        rf"instrumentation:({re.escape(TEST_PACKAGE)}/[^\s]+)\s+\(target={re.escape(PACKAGE)}\)",
+                        instruments,
+                    )
+                    if not component_match:
+                        raise RuntimeError("Android did not register MA's isolated instrumentation runner:\n" + instruments)
+                    instrumentation = subprocess.run(
+                        adb("shell", "am", "instrument", "-w",
+                            "-e", "class", "com.siny.mobilebasic.modules.AutoUpdateBaseFeedTest",
+                            "-e", "localUpdateManifestUrl", f"http://127.0.0.1:{PORT}/manifest",
+                            "-e", "localUpdateVersionCode", str(NEXT_CODE),
+                            "-e", "localForceVersion", FORCED_OLD_VERSION,
+                            "-e", "localForceVersionCode", str(FORCED_INSTALL_CODE),
+                            component_match.group(1)),
+                        check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=180,
+                    )
+                    print(instrumentation.stdout)
+                    if (instrumentation.returncode != 0
+                            or not re.search(r"(?m)^OK \([1-9][0-9]* tests?\)$", instrumentation.stdout)):
+                        raise RuntimeError("Selected AVD instrumentation did not report a clean pass:\n"
+                                           + instrumentation.stdout + "\n" + instrumentation.stderr)
                 except subprocess.CalledProcessError:
                     diagnostics = subprocess.run(
                         adb("logcat", "-d", "-s", "TestRunner", "BaseAutoUpdateTest",
