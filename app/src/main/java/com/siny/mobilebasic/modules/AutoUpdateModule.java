@@ -418,6 +418,15 @@ public final class AutoUpdateModule {
                 .setData(Uri.parse("package:" + context.getPackageName()));
     }
 
+    /** Sender-side BAL opt-in retained for PackageInstaller callbacks created by older MA releases. */
+    static ActivityOptions installerCallbackSenderActivityOptions() {
+        if (Build.VERSION.SDK_INT < 34) return null;
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setPendingIntentBackgroundActivityStartMode(
+                installerCallbackActivityStartMode(Build.VERSION.SDK_INT));
+        return options;
+    }
+
     static int userActionRequirement(int sdkInt) {
         // Request an eligible self-update without an app-level confirmation. Android checks
         // the manifest declaration, installer state, target SDK, and update ownership itself.

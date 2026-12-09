@@ -23,20 +23,20 @@ if hasattr(sys.stdout, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = Path(r"C:\AI-Work\Toolchains\MobileBasicTool")
-ADB = TOOLCHAIN / "android-sdk" / "platform-tools" / "adb.exe"
+ADB = Path(os.environ.get("MA_AUTOUPDATE_ADB", str(TOOLCHAIN / "android-sdk" / "platform-tools" / "adb.exe")))
 EMULATOR = TOOLCHAIN / "android-sdk" / "emulator" / "emulator.exe"
 AVD_NAME = os.environ.get("MA_AUTOUPDATE_AVD_NAME", "MA_AutoUpdate_ReleaseGate")
 PACKAGE = "com.siny.apps.ma_3c44c3e1b8"
 TEST_PACKAGE = PACKAGE + ".test"
 APP_ID = "ma-3c44c3e1b8"
-BASE_VERSION = "1.0.075"
-BASE_CODE = 1268
+BASE_VERSION = "1.0.079"
+BASE_CODE = 1362
 # This is the current checkout built with the previous stable metadata; it is not
 # the archived stable release APK. The release-pair gate below covers that exact APK.
-NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.076")
-NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1290"))
+NEXT_VERSION = os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION", "1.0.080")
+NEXT_CODE = int(os.environ.get("MA_AUTOUPDATE_EXPECTED_VERSION_CODE", "1388"))
 FORCED_OLD_VERSION = "1.0.001"
-FORCED_INSTALL_CODE = 1291
+FORCED_INSTALL_CODE = 1389
 PORT = 18766
 
 
@@ -160,12 +160,50 @@ def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
         raise RuntimeError(f"{label} failed its release APK launch smoke check; details: {failure}")
 
 
+def dump_ui_hierarchy(adb_command) -> ET.Element:
+    subprocess.run(adb_command("shell", "uiautomator", "dump", "/sdcard/ma-autoupdate-window.xml"),
+                   check=False, capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=15)
+    dumped = subprocess.run(adb_command("shell", "cat", "/sdcard/ma-autoupdate-window.xml"),
+                            check=False, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=10)
+    try:
+        return ET.fromstring(dumped.stdout)
+    except ET.ParseError as failure:
+        raise RuntimeError("Could not read Android's visible UI for the relaunch-permission flow:\n"
+                           + dumped.stdout[-8000:]) from failure
+
+
+def find_ui_node(root: ET.Element, *, text: str | None = None,
+                 checkable: bool = False) -> ET.Element | None:
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for node in root.iter("node"):
+        if text is not None and node.attrib.get("text") != text:
+            continue
+        if checkable and node.attrib.get("checkable") != "true":
+            continue
+        current: ET.Element | None = node
+        while current is not None:
+            if current.attrib.get("clickable") == "true" or current.attrib.get("checkable") == "true":
+                return current
+            current = parents.get(current)
+    return None
+
+
+def tap_ui_node(adb_command, node: ET.Element, *, description: str) -> None:
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+    if not bounds:
+        raise RuntimeError(f"Android did not expose tappable bounds for {description}: {node.attrib}")
+    x = (int(bounds.group(1)) + int(bounds.group(3))) // 2
+    y = (int(bounds.group(2)) + int(bounds.group(4))) // 2
+    run(adb_command("shell", "input", "tap", str(x), str(y)))
+
+
 def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                                     base_env: dict[str, str]) -> None:
     # Reset only the disposable AVD to the known older package before the test.
     run(adb_command("install", "-r", "-d", str(baseline)))
     run(adb_command("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
-
     integration_env = base_env.copy()
     integration_feed_url = os.environ.get(
         "MA_AUTOUPDATE_INTEGRATION_FEED_URL", f"http://127.0.0.1:{PORT}/manifest")
@@ -190,8 +228,10 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("The isolated integration build did not preserve both APKs for direct instrumentation.")
     run(adb_command("install", "-r", "-d", str(target_apk)))
     run(adb_command("install", "-r", str(test_apk)))
-    # Reapply after both installs so the instrumentation APK install cannot
-    # silently reset the PackageInstaller and background-relaunch app-ops.
+    # Reapply after both installs so instrumentation does not reset the installer
+    # app-op. Keep background-launch access denied while staging the update: this
+    # verifies the app's gate routes users to Android settings instead of attempting
+    # a doomed background launch.
     run(adb_command("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
     run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "deny"))
     appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
@@ -228,8 +268,21 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                           capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip():
         raise RuntimeError("Instrumentation removed MA before the launcher-to-install flow could run.")
 
+    # Reassert denial after instrumentation so MA must take the real first-run
+    # settings path. Android 14+ blocks a background relaunch until the user
+    # grants this one-time access through Android Settings.
+    run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "deny"))
+    overlay_appops = subprocess.run(
+        adb_command("shell", "appops", "get", PACKAGE, "SYSTEM_ALERT_WINDOW"), check=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stdout
+    if "deny" not in overlay_appops.casefold():
+        raise RuntimeError("Android relaunch access was not denied before the on-device permission flow: "
+                           + overlay_appops)
+
     # Instrumentation completion can stop the target process. Start MA from the
-    # host only after that process is gone, matching a real launcher tap.
+    # host only after that process is gone, matching a real launcher tap. The
+    # overlay app-op remains denied so the one-time permission path is exercised.
     launcher = subprocess.run(
         adb_command("shell", "am", "start", "-W", "-n",
                     PACKAGE + "/com.siny.mobilebasic.MainActivity"),
@@ -256,60 +309,94 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("Android did not launch the installed MA app after staging its update:\n"
                            + launch_diagnostics)
 
-    # Walk the same one-time permission flow as a person: MA must keep the staged
-    # update pending, explain why Android needs the access, open Android Settings,
-    # then continue after the explicit grant. A host-driven launcher tap is never
-    # accepted as evidence that PackageInstaller reopened MA.
     permission_deadline = time.monotonic() + 35
+    prompt_node = None
     prompt_dump = ""
-    button_bounds = ""
     while time.monotonic() < permission_deadline:
-        if installed_version_code(adb_command()) == NEXT_CODE:
-            raise RuntimeError("MA installed the update before relaunch access was granted.")
-        subprocess.run(adb_command("shell", "uiautomator", "dump", "/sdcard/ma-update-window.xml"),
-                       check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
-        prompt_dump = subprocess.run(adb_command("shell", "cat", "/sdcard/ma-update-window.xml"),
-                                     check=False, capture_output=True, text=True, encoding="utf-8",
-                                     errors="replace", timeout=10).stdout
-        try:
-            root = ET.fromstring(prompt_dump)
-            for node in root.iter("node"):
-                if node.attrib.get("text") == "허용 설정":
-                    button_bounds = node.attrib.get("bounds", "")
-                    break
-        except ET.ParseError:
-            pass
-        if "업데이트 후 자동 재실행" in prompt_dump and button_bounds:
+        root = dump_ui_hierarchy(adb_command)
+        prompt_dump = ET.tostring(root, encoding="unicode")
+        prompt_node = find_ui_node(root, text="허용 설정")
+        if prompt_node is not None:
             break
         time.sleep(0.5)
-    if not button_bounds:
-        raise RuntimeError("MA did not show the one-time relaunch permission explanation; UI dump:\n"
+    if prompt_node is None:
+        raise RuntimeError("MA did not explain the one-time Android relaunch permission before installation:\n"
                            + prompt_dump[-8000:])
-    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", button_bounds)
-    if not bounds:
-        raise RuntimeError("Could not read MA's permission button bounds: " + button_bounds)
-    tap_x = (int(bounds.group(1)) + int(bounds.group(3))) // 2
-    tap_y = (int(bounds.group(2)) + int(bounds.group(4))) // 2
-    run(adb_command("shell", "input", "tap", str(tap_x), str(tap_y)))
-    settings_deadline = time.monotonic() + 15
-    settings_activity = ""
+    tap_ui_node(adb_command, prompt_node, description="MA's one-time permission button")
+
+    settings_deadline = time.monotonic() + 20
+    app_row = None
+    settings_dump = ""
     while time.monotonic() < settings_deadline:
-        settings_activity = subprocess.run(adb_command("shell", "dumpsys", "activity", "activities"),
-                                           check=False, capture_output=True, text=True,
-                                           encoding="utf-8", errors="replace", timeout=12).stdout
-        if re.search(r"(?:com\.android\.settings|com\.google\.android\.permissioncontroller)/",
-                     settings_activity):
+        root = dump_ui_hierarchy(adb_command)
+        settings_dump = ET.tostring(root, encoding="unicode")
+        if "com.android.settings" in settings_dump:
+            app_row = find_ui_node(root, text="MA")
+            if app_row is not None:
+                break
+        time.sleep(0.5)
+    if app_row is None:
+        raise RuntimeError("MA's permission button did not open Android's overlay-access app list:\n"
+                           + settings_dump[-8000:])
+    tap_ui_node(adb_command, app_row, description="MA in Android's overlay-access app list")
+
+    toggle_deadline = time.monotonic() + 20
+    toggle = None
+    settings_dump = ""
+    while time.monotonic() < toggle_deadline:
+        root = dump_ui_hierarchy(adb_command)
+        settings_dump = ET.tostring(root, encoding="unicode")
+        toggle = find_ui_node(root, text="Allow display over other apps")
+        if toggle is not None:
             break
         time.sleep(0.5)
-    else:
-        raise RuntimeError("MA's permission button did not open Android Settings:\n" + settings_activity[-5000:])
-    run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "allow"))
-    overlay_appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
-                                                "SYSTEM_ALERT_WINDOW"), check=True,
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    if toggle is None or toggle.attrib.get("checked") != "false":
+        raise RuntimeError("Android's MA overlay permission switch was not visibly denied before the user action:\n"
+                           + settings_dump[-8000:])
+    tap_ui_node(adb_command, toggle, description="Android's MA overlay-access switch")
+
+    granted = False
+    toggle_deadline = time.monotonic() + 10
+    while time.monotonic() < toggle_deadline:
+        root = dump_ui_hierarchy(adb_command)
+        settings_dump = ET.tostring(root, encoding="unicode")
+        toggle = find_ui_node(root, text="Allow display over other apps")
+        if toggle is not None and toggle.attrib.get("checked") == "true":
+            granted = True
+            break
+        time.sleep(0.5)
+    if not granted:
+        raise RuntimeError("The visible Android permission switch did not change to Allowed after the tap:\n"
+                           + settings_dump[-8000:])
+    overlay_appops = subprocess.run(
+        adb_command("shell", "appops", "get", PACKAGE, "SYSTEM_ALERT_WINDOW"), check=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stdout
     if "allow" not in overlay_appops.casefold():
-        raise RuntimeError("Android Settings did not grant the background-relaunch exception: " + overlay_appops)
-    run(adb_command("shell", "input", "keyevent", "4"))
+        raise RuntimeError("Android UI showed permission granted but app-op disagreed: " + overlay_appops)
+    # The current Android Settings flow first opens the overlay-access app list,
+    # then MA's app-specific page. Back out until MA itself is foregrounded so
+    # its onResume permission-return handler performs the installation.
+    returned_to_ma = False
+    for _ in range(3):
+        activity_state = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        if re.search(r"(?:topResumedActivity|mResumedActivity).*?"
+                     + re.escape(PACKAGE) + r"/com\.siny\.mobilebasic\.MainActivity",
+                     activity_state):
+            returned_to_ma = True
+            break
+        run(adb_command("shell", "input", "keyevent", "4"))
+        time.sleep(0.7)
+    if not returned_to_ma:
+        activity_state = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        raise RuntimeError("Android Settings did not return to MA after granting relaunch access:\n"
+                           + activity_state[-8000:])
 
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -404,10 +491,7 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
     sdk_text = subprocess.run(adb_command("shell", "getprop", "ro.build.version.sdk"), check=True,
                               capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     sdk_level = int(sdk_text)
-    expected_callback_marker = (
-        "MA received PackageInstaller completion launch" if sdk_level >= 34
-        else "Launched MA after PackageInstaller callback"
-    )
+    expected_callback_markers = ("MA received PackageInstaller completion launch",)
     # ActivityManager can report the resumed Activity before the app's first
     # lifecycle callback has written its log line. Wait for that callback rather
     # than sampling logcat once and turning a valid relaunch into a race failure.
@@ -418,10 +502,10 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
             adb_command("logcat", "-d", "-s", "AutoUpdateInstall"), check=True,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         ).stdout
-        if expected_callback_marker in callback_log:
+        if all(marker in callback_log for marker in expected_callback_markers):
             break
         time.sleep(0.25)
-    if expected_callback_marker not in callback_log:
+    if not all(marker in callback_log for marker in expected_callback_markers):
         full_log = subprocess.run(adb_command("logcat", "-d", "-t", "3000"), check=False,
                                   capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         relevant = [line for line in full_log.splitlines() if any(tag in line for tag in
@@ -433,7 +517,7 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                                    + "Filtered callback log:\n" + callback_log
                                    + "\nRelevant full logcat:\n" + "\n".join(relevant[-300:]),
                                    encoding="utf-8")
-        raise RuntimeError("The launcher was visible without MA's PackageInstaller completion callback. "
+        raise RuntimeError("The launcher was visible without the complete PackageInstaller callback chain. "
                            "SystemUI reopening MA does not count as success; see " + str(diagnostic_path))
     if installed_version_code(adb_command()) != NEXT_CODE or not process_id:
         raise RuntimeError("MA did not remain running on the newly installed version after callback relaunch.")
@@ -766,12 +850,12 @@ def main() -> int:
                                      errors="replace").stdout
                 if not re.search(r"run finished: \d+ tests, 0 failed, 0 ignored", log):
                     raise RuntimeError("Base AutoUpdate instrumentation test did not report a clean pass.")
-                if "PackageInstaller state: needs-relaunch-access" not in log:
-                    raise RuntimeError("Clean AVD did not exercise Android's background-relaunch permission boundary.")
+                if "PackageInstaller state: verified-staged" not in log:
+                    raise RuntimeError("Base AutoUpdate instrumentation did not preserve a verified package for the real install flow.")
                 if "Forced old-source PackageInstaller state:" not in log:
                     raise RuntimeError("The forced older-source package did not reach Android's installer boundary.")
-                if not re.search(r"Automatic launch update reached Android(?:'s relaunch)? permission gate", log):
-                    raise RuntimeError("The base app did not automatically check and stage its launch update.\n"
+                if "Automatic launch update reached verified staging" not in log:
+                    raise RuntimeError("The base app did not stage its launch update for the real relaunch test.\n"
                                        + log)
                 run(adb("shell", "am", "force-stop", PACKAGE), check=False)
                 install = subprocess.run(adb("install", "-r", str(forced_candidate)), cwd=ROOT,

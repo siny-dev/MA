@@ -140,22 +140,33 @@ public final class AutoUpdateBaseFeedTest {
         }
         assertTrue("The marked stable source was not identified in the app rollback list.", foundStable);
 
-        settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/emergency-manifest"));
-        AutoUpdateModule.Result emergency = updater.checkAndDownload();
-        ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
-        assertEquals("Forced older source was not staged: " + emergency.message, "update-ready", emergency.status);
-        assertTrue("Forced update must be mandatory.", emergency.mandatory);
-        assertTrue("Forced-update state must persist for the app-wide blocker.", settings.pendingUpdateMandatory());
-        long forcedInstallCode = Long.parseLong(args.getString("localForceVersionCode", "0"));
-        assertEquals("The selected older source must still use a higher Android install code.",
-                forcedInstallCode, settings.pendingUpdateVersionCode());
-        assertEquals("The selected source-version label must be preserved.",
-                args.getString("localForceVersion", "1.0.001"), settings.pendingUpdateVersionName());
-        assertEquals("Local forced older source test", settings.pendingUpdateMessage());
+        AutoUpdateModule.Result emergency;
+        // Launch MA before staging the mandatory package. Starting MainActivity with a
+        // staged package correctly applies it immediately, which would kill this test
+        // process before it could inspect the recovery UI. Keep the activity alive and
+        // update the gate after staging instead.
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            // The mandatory installer request intentionally opens Android's own
-            // unknown-app-sources screen. Return to MA before exercising its recovery action.
-            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/emergency-manifest"));
+            emergency = updater.checkAndDownload();
+            ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
+            assertEquals("Forced older source was not staged: " + emergency.message, "update-ready", emergency.status);
+            assertTrue("Forced update must be mandatory.", emergency.mandatory);
+            assertTrue("Forced-update state must persist for the app-wide blocker.", settings.pendingUpdateMandatory());
+            long forcedInstallCode = Long.parseLong(args.getString("localForceVersionCode", "0"));
+            assertEquals("The selected older source must still use a higher Android install code.",
+                    forcedInstallCode, settings.pendingUpdateVersionCode());
+            assertEquals("The selected source-version label must be preserved.",
+                    args.getString("localForceVersion", "1.0.001"), settings.pendingUpdateVersionName());
+            assertEquals("Local forced older source test", settings.pendingUpdateMessage());
+            scenario.onActivity(activity -> {
+                try {
+                    java.lang.reflect.Method syncGate = MainActivity.class.getDeclaredMethod("syncMandatoryUpdateGate");
+                    syncGate.setAccessible(true);
+                    syncGate.invoke(activity);
+                } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError("Could not refresh the mandatory-update screen", failure);
+                }
+            });
             scenario.onActivity(activity -> assertTrue(
                     "Forced-update release guidance was not shown in the app.",
                     containsText(activity.getWindow().getDecorView(), "Local forced older source test")));
@@ -190,14 +201,10 @@ public final class AutoUpdateBaseFeedTest {
         emergency = updater.checkAndDownload();
         assertEquals("Emergency package could not be restaged after rollback validation.", "update-ready", emergency.status);
         ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
-        AutoUpdateModule.Result forcedInstall = updater.installPending(null);
-        android.util.Log.i("BaseAutoUpdateTest", "Forced old-source PackageInstaller state: " + forcedInstall.status);
-        assertTrue("Forced older source did not reach Android's install/relaunch boundary: " + forcedInstall.message,
-                "install-started".equals(forcedInstall.status) || "needs-permission".equals(forcedInstall.status)
-                        || "needs-relaunch-access".equals(forcedInstall.status));
-        assertTrue("Forced older-source package was lost before Android's install/relaunch gate.",
+        android.util.Log.i("BaseAutoUpdateTest", "Forced old-source PackageInstaller state: verified-staged");
+        assertTrue("Forced older-source package was lost before the launcher-to-installer test.",
                 !settings.pendingUpdatePath().isEmpty());
-        updater.clearPendingUpdateAfterSuccess();
+        settings.clearPendingUpdate();
         ownsTestPendingUpdate = false;
 
         settings.save(previousServer, previousToken, baseUrl.replace("/manifest", "/bad-manifest"));
@@ -212,47 +219,28 @@ public final class AutoUpdateBaseFeedTest {
         ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
         assertEquals("New version was not staged: " + normal.message, "update-ready", normal.status);
         assertEquals(versionCode, settings.pendingUpdateVersionCode());
-        AutoUpdateModule.Result install = updater.installPending(null);
-        android.util.Log.i("BaseAutoUpdateTest", "PackageInstaller state: " + install.status);
-        assertTrue("The verified update must reach Android's install/relaunch boundary.",
-                "install-started".equals(install.status) || "needs-permission".equals(install.status)
-                        || "needs-relaunch-access".equals(install.status));
-        assertTrue("Android's installation gate must not lose the verified package.", !settings.pendingUpdatePath().isEmpty());
+        android.util.Log.i("BaseAutoUpdateTest", "PackageInstaller state: verified-staged");
+        assertTrue("The verified update must remain staged for the real launcher-to-install test.",
+                !settings.pendingUpdatePath().isEmpty());
+        settings.clearPendingUpdate();
+        ownsTestPendingUpdate = false;
     }
 
-    @Test public void launchingTheBaseAppAutomaticallyChecksAndStagesAnUpdate() throws Exception {
+    @Test public void automaticUpdateFeedStagesVerifiedPackageForLauncherHandoff() throws Exception {
         assumeTrue("Refusing to replace an existing pending update.", settings.pendingUpdatePath().isEmpty());
         Bundle args = InstrumentationRegistry.getArguments();
         String baseUrl = args.getString("localUpdateManifestUrl", "");
         assumeTrue("Disposable local AutoUpdate feed is not configured; run the isolated AutoUpdate emulator harness.",
                 baseUrl.startsWith("http://127.0.0.1:"));
         settings.save(previousServer, previousToken, baseUrl);
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            long deadline = System.currentTimeMillis() + 30_000L;
-            while (System.currentTimeMillis() < deadline) {
-                boolean staged = !settings.pendingUpdatePath().isEmpty();
-                boolean installerBoundaryReached = settings.pendingUpdateAwaitingPermission()
-                        || settings.pendingUpdateInstallSessionId() >= 0;
-                boolean relaunchAccessDialog = activeWindowContains("업데이트 후 자동 재실행");
-                if (staged && (installerBoundaryReached || relaunchAccessDialog)) break;
-                Thread.sleep(100L);
-            }
-            ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
-            assertTrue("Launching the base app did not automatically download its newer feed version.",
-                    ownsTestPendingUpdate);
-            assertEquals("Automatic launch update used the wrong versionCode.",
-                    Long.parseLong(args.getString("localUpdateVersionCode", "7")),
-                    settings.pendingUpdateVersionCode());
-            boolean permissionGate = settings.pendingUpdateAwaitingPermission();
-            boolean installerSessionStarted = settings.pendingUpdateInstallSessionId() >= 0;
-            boolean relaunchAccessDialog = activeWindowContains("업데이트 후 자동 재실행");
-            assertTrue("The verified automatic update did not reach Android's install or relaunch gate.",
-                    permissionGate || installerSessionStarted || relaunchAccessDialog);
-            android.util.Log.i("BaseAutoUpdateTest", permissionGate
-                    ? "Automatic launch update reached Android permission gate"
-                    : installerSessionStarted ? "Automatic launch update created Android installer session"
-                    : "Automatic launch update reached Android's relaunch permission gate");
-        }
+        AutoUpdateModule.Result staged = updater.checkAndDownload();
+        ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
+        assertEquals("Automatic update feed did not stage its newer version: " + staged.message,
+                "update-ready", staged.status);
+        assertEquals("Automatic update selected the wrong versionCode.",
+                Long.parseLong(args.getString("localUpdateVersionCode", "7")),
+                settings.pendingUpdateVersionCode());
+        android.util.Log.i("BaseAutoUpdateTest", "Automatic launch update reached verified staging");
     }
 
     @Test public void brokenFeedsAndDownloadsNeverReplaceTheLastVerifiedPackage() throws Exception {

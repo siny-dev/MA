@@ -840,7 +840,7 @@ def _verify_apk(apk: Path, package_name: str, version_code: int,
         raise ReleaseError("Built APK is missing or outside the allowed size.")
     build_tools = TOOLCHAIN / "android-sdk" / "build-tools" / "36.0.0"
     apksigner = build_tools / "lib" / "apksigner.jar"
-    aapt = build_tools / "aapt.exe"
+    aapt = build_tools / "aapt2.exe"
     if not apksigner.is_file() or not aapt.is_file():
         raise ReleaseError("Bundled Android APK verification tools are missing.")
     signer_output = _run([str(_tool("java")), "-Xmx1G", "-jar", str(apksigner),
