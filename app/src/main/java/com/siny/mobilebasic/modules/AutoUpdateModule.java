@@ -320,6 +320,10 @@ public final class AutoUpdateModule {
 
     private Result installPendingLocked(Activity activity){
         String path=settings.pendingUpdatePath();
+        if(!path.isEmpty()&&needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT, hasInstallerCallbackOverlayAccess(context)))
+            return new Result("needs-relaunch-access",
+                    "Android needs one-time permission to reopen MA after an automatic update.",
+                    settings.pendingUpdateVersionCode());
         if(path.isEmpty())return new Result("no-update","적용할 업데이트가 없습니다.",0L);
         try{
             File apk=new File(path).getCanonicalFile();
@@ -342,41 +346,18 @@ public final class AutoUpdateModule {
                     try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
                         byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                     }
-                    PendingIntent callback;
-                    if (Build.VERSION.SDK_INT >= 35) {
-                        // Android 15+ requires both the PI creator and sender to explicitly
-                        // delegate BAL privileges. The receiver forwards PackageInstaller's
-                        // completion while keeping the app's launch request under MA's control.
-                        Intent launchIntent=new Intent(context,MainActivity.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                        int launchFlags=PendingIntent.FLAG_CANCEL_CURRENT;
-                        if(Build.VERSION.SDK_INT>=31)launchFlags|=PendingIntent.FLAG_MUTABLE;
-                        ActivityOptions launchCreatorOptions=installerCallbackActivityOptions();
-                        PendingIntent launchRequest=PendingIntent.getActivity(context,sessionId,launchIntent,
-                                launchFlags,launchCreatorOptions.toBundle());
-                        Intent resultIntent=new Intent(context,UpdateInstallResultReceiver.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                                .putExtra(UpdateInstallResultReceiver.EXTRA_LAUNCH_REQUEST,launchRequest);
-                        int flags=PendingIntent.FLAG_CANCEL_CURRENT;
-                        if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                        callback=PendingIntent.getBroadcast(context,sessionId,resultIntent,flags);
-                    } else {
-                        // Android 14 and earlier cannot honor the Android 15 creator opt-in.
-                        // Keep their original system-to-Activity callback path; the transparent
-                        // callback then verifies the installed package and opens MA in foreground.
-                        Intent callbackIntent=new Intent(context,UpdateStatusActivity.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                        int flags=PendingIntent.FLAG_CANCEL_CURRENT;
-                        if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                        callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags);
-                    }
+                    // Send PackageInstaller's completion directly to MA's real launcher
+                    // Activity. The older relay cleared the existing task and then tried a
+                    // second background launch from a receiver; Android can accept that send
+                    // while still leaving MA closed. Keep the launcher's existing task intact.
+                    Intent callbackIntent=new Intent(context,MainActivity.class)
+                            .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
+                    int flags=PendingIntent.FLAG_UPDATE_CURRENT;
+                    if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
+                    ActivityOptions callbackOptions=installerCallbackActivityOptions();
+                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
+                            callbackOptions==null?null:callbackOptions.toBundle());
                     // PackageInstaller refuses commit while any write stream remains open.
                     session.commit(callback.getIntentSender());
                 }
@@ -399,25 +380,17 @@ public final class AutoUpdateModule {
     }
 
     /**
-     * PackageInstaller sends this activity PendingIntent after committing an app update,
-     * when MA's process has been stopped. Apps targeting Android 15 must explicitly
-     * delegate background-launch privileges to the PendingIntent sender or Android may
-     * install the package without reopening MA.
+     * Android receives PackageInstaller's completion PendingIntent after replacing MA.
+     * The creator opt-in alone does not authorize a launch on current Android versions,
+     * because PackageInstaller does not opt in as the PendingIntent sender. Gate the
+     * install until the user grants Android's documented overlay-based background-launch
+     * exception; MA does not draw overlays.
      */
     static ActivityOptions installerCallbackActivityOptions() {
-        // Creator-side BAL delegation was introduced in Android 15 (API 35).
-        // Android 14 ignores that opt-in, so preserve its legacy PendingIntent behavior.
-        if (Build.VERSION.SDK_INT < 35) return null;
-        ActivityOptions options = ActivityOptions.makeBasic();
-        options.setPendingIntentCreatorBackgroundActivityStartMode(
-                installerCallbackActivityStartMode(Build.VERSION.SDK_INT));
-        return options;
-    }
-
-    static ActivityOptions installerCallbackSenderActivityOptions() {
+        // Creator-side BAL delegation is required for apps targeting Android 14+.
         if (Build.VERSION.SDK_INT < 34) return null;
         ActivityOptions options = ActivityOptions.makeBasic();
-        options.setPendingIntentBackgroundActivityStartMode(
+        options.setPendingIntentCreatorBackgroundActivityStartMode(
                 installerCallbackActivityStartMode(Build.VERSION.SDK_INT));
         return options;
     }
@@ -430,6 +403,19 @@ public final class AutoUpdateModule {
         }
         if (sdkInt >= 34) return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
         return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED;
+    }
+
+    static boolean needsInstallerCallbackOverlayAccess(int sdkInt, boolean overlayAccessGranted) {
+        return sdkInt >= 34 && !overlayAccessGranted;
+    }
+
+    public static boolean hasInstallerCallbackOverlayAccess(Context context) {
+        return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context);
+    }
+
+    public static Intent createInstallerCallbackOverlaySettingsIntent(Context context) {
+        return new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                .setData(Uri.parse("package:" + context.getPackageName()));
     }
 
     static int userActionRequirement(int sdkInt) {

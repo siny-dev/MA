@@ -132,6 +132,9 @@ public class MainActivity extends Activity {
     private File clovaAudioFile;
     private volatile long clovaVoiceRetryAfterMillis;
     private boolean installPermissionSettingsOpened;
+    private boolean overlayPermissionSettingsOpened;
+    private boolean overlayPermissionPromptDismissed;
+    private boolean overlayPermissionDialogShowing;
     private int handledUpdateInstallSessionId = -1;
     private int handledUpdateInstallStatus = -1;
     private volatile String destinationRequest = "";
@@ -161,6 +164,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        logPackageInstallerRelaunchIntent(getIntent());
         settings = new SecureSettings(this, AppIdentity.APP_ID);
         restoreAutomaticSettingsIfNeeded();
         store = new MobileStore(this);
@@ -190,6 +194,16 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         handleUpdateInstallResult(getIntent());
+        if (overlayPermissionSettingsOpened) {
+            overlayPermissionSettingsOpened = false;
+            if (AutoUpdateModule.hasInstallerCallbackOverlayAccess(this)) {
+                overlayPermissionPromptDismissed = false;
+                if (settings != null && !settings.pendingUpdatePath().isEmpty()) applyUpdate();
+            } else {
+                overlayPermissionPromptDismissed = true;
+                showUpdate("Android 설정에서 ‘다른 앱 위에 표시’를 허용해야 업데이트 후 MA가 자동으로 다시 열립니다.");
+            }
+        }
         syncMandatoryUpdateGate();
         if (moduleFailure.isEmpty()) {
             handler.removeCallbacks(syncTick);
@@ -209,7 +223,15 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        logPackageInstallerRelaunchIntent(intent);
         handleUpdateInstallResult(intent);
+    }
+
+    private static void logPackageInstallerRelaunchIntent(Intent intent) {
+        if (intent != null && com.siny.mobilebasic.modules.UpdateStatusActivity.ACTION_INSTALL_RESULT
+                .equals(intent.getAction())) {
+            android.util.Log.i("AutoUpdateInstall", "MA received PackageInstaller completion launch");
+        }
     }
 
     @Override protected void onDestroy() {
@@ -546,6 +568,7 @@ public class MainActivity extends Activity {
             if (isDebugBuild()) android.util.Log.i("AutoUpdateDiag", "check skipped: module contract failed");
             return;
         }
+        if (userRequested) overlayPermissionPromptDismissed = false;
         clearCompletedPendingUpdateIfInstalled();
         if (!settings.pendingUpdatePath().isEmpty()) {
             if (isDebugBuild()) android.util.Log.i("AutoUpdateDiag", "pending update found · userRequested=" + userRequested
@@ -619,6 +642,10 @@ public class MainActivity extends Activity {
 
     private void applyUpdate() {
         AutoUpdateModule.Result result = autoupdate.installPending(this);
+        if ("needs-relaunch-access".equals(result.status)) {
+            requestInstallerCallbackOverlayAccess();
+            return;
+        }
         if (isDebugBuild()) android.util.Log.i("AutoUpdateDiag", "installPending result=" + result.status
                 + " · versionCode=" + result.versionCode + " · pendingPathPresent="
                 + !settings.pendingUpdatePath().isEmpty());
@@ -627,6 +654,38 @@ public class MainActivity extends Activity {
                 : "AutoUpdate · " + result.message);
         if ("needs-permission".equals(result.status)) openInstallPermissionSettings();
         syncMandatoryUpdateGate();
+    }
+
+    private void requestInstallerCallbackOverlayAccess() {
+        String explanation = "Android가 업데이트 뒤 앱을 자동으로 다시 여는 것을 막고 있습니다."
+                + " MA는 화면 위에 창을 띄우지 않습니다. 업데이트 후 MA를 다시 열기 위한"
+                + " Android 예외 권한만 사용합니다.";
+        showUpdate("자동 업데이트 후 MA를 자동으로 다시 열려면 Android 권한이 한 번 필요합니다.");
+        if (overlayPermissionDialogShowing || overlayPermissionPromptDismissed) return;
+        overlayPermissionDialogShowing = true;
+        new AlertDialog.Builder(this)
+                .setTitle("업데이트 후 자동 재실행")
+                .setMessage(explanation)
+                .setPositiveButton("허용 설정", (dialog, which) -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionSettingsOpened = true;
+                    try {
+                        startActivity(AutoUpdateModule.createInstallerCallbackOverlaySettingsIntent(this));
+                    } catch (RuntimeException failure) {
+                        overlayPermissionSettingsOpened = false;
+                        overlayPermissionPromptDismissed = true;
+                        showUpdate("Android의 ‘다른 앱 위에 표시’ 설정을 열지 못했습니다.");
+                    }
+                })
+                .setNegativeButton("나중에", (dialog, which) -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionPromptDismissed = true;
+                })
+                .setOnCancelListener(dialog -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionPromptDismissed = true;
+                })
+                .show();
     }
 
     private void openInstallPermissionSettings() {

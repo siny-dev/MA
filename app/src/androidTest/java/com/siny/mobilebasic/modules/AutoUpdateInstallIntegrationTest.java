@@ -17,30 +17,27 @@ import org.junit.runner.RunWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
-/** Exercises PackageInstaller callbacks even if package replacement removed MA's previous task. */
+/** Exercises the real PackageInstaller callback into MA's launcher activity after replacement. */
 @RunWith(AndroidJUnit4.class)
 public final class AutoUpdateInstallIntegrationTest {
-    @Test public void installerCallbackUsesPlatformSupportedBackgroundLaunchOptIns() {
-        assumeTrue("PendingIntent creator BAL opt-in is required on Android 14+.",
-                Build.VERSION.SDK_INT >= 34);
+    @Test public void installerCallbackGrantsLauncherCreatorBackgroundLaunchOptIn() {
+        assumeTrue("Direct launcher callback options are used on Android 14+.", Build.VERSION.SDK_INT >= 34);
         ActivityOptions creatorOptions = AutoUpdateModule.installerCallbackActivityOptions();
-        if (Build.VERSION.SDK_INT >= 35) {
-            assertNotNull("The callback receiver must have explicit creator launch privileges.", creatorOptions);
-            assertEquals("The receiver callback must carry its creator opt-in.",
-                    AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
-                    creatorOptions.getPendingIntentCreatorBackgroundActivityStartMode());
-        } else {
-            assertNull("Android 14 must keep its legacy PendingIntent creator behavior.", creatorOptions);
-        }
-        ActivityOptions senderOptions = AutoUpdateModule.installerCallbackSenderActivityOptions();
-        assertNotNull("The receiver's handoff must explicitly opt in as PendingIntent sender.", senderOptions);
-        assertEquals("The receiver must grant the handoff's background launch.",
+        assertNotNull("The launcher PendingIntent creator must explicitly grant background launch privilege.",
+                creatorOptions);
+        assertEquals("The launcher PendingIntent must carry its creator opt-in.",
                 AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
-                senderOptions.getPendingIntentBackgroundActivityStartMode());
+                creatorOptions.getPendingIntentCreatorBackgroundActivityStartMode());
+    }
+
+    @Test public void backgroundRelaunchGateRequiresExplicitOverlayAccessOnAndroid14Plus() {
+        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(33, false));
+        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, false));
+        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(36, false));
+        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, true));
     }
 
     @Test public void verifiedPackageReachesAndroidInstallerWithoutLosingRecoveryState() {
@@ -67,6 +64,15 @@ public final class AutoUpdateInstallIntegrationTest {
         assertFalse("The update path must refer to a staged package.", stagedPath.isEmpty());
 
         assertTrue("The staged candidate file is missing.", new java.io.File(stagedPath).isFile());
+        if (Build.VERSION.SDK_INT >= 34) {
+            assertFalse("The test must begin without Android's one-time background-relaunch access.",
+                    AutoUpdateModule.hasInstallerCallbackOverlayAccess(context));
+            AutoUpdateModule.Result gated = updater.installPending(null);
+            assertEquals("The updater must preserve the verified package until relaunch access is granted.",
+                    "needs-relaunch-access", gated.status);
+            assertTrue("A blocked relaunch must not create or commit an installer session.",
+                    settings.pendingUpdateInstallSessionId() < 0);
+        }
         assertEquals("The pending version changed before launching MA.",
                 stagedVersion, settings.pendingUpdateVersionCode());
         assertTrue("The installed MA package has no launcher intent after staging.",

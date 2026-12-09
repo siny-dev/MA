@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 # Keep Windows console encoding errors from masking the actual AVD failure.
 if hasattr(sys.stdout, "reconfigure"):
@@ -190,8 +191,9 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
     run(adb_command("install", "-r", "-d", str(target_apk)))
     run(adb_command("install", "-r", str(test_apk)))
     # Reapply after both installs so the instrumentation APK install cannot
-    # silently reset the unknown-source app-op that gates PackageInstaller.
+    # silently reset the PackageInstaller and background-relaunch app-ops.
     run(adb_command("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
+    run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "deny"))
     appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
                                          "REQUEST_INSTALL_PACKAGES"), check=True,
                             capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
@@ -253,6 +255,61 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         diagnostic_path.write_text(launch_diagnostics, encoding="utf-8")
         raise RuntimeError("Android did not launch the installed MA app after staging its update:\n"
                            + launch_diagnostics)
+
+    # Walk the same one-time permission flow as a person: MA must keep the staged
+    # update pending, explain why Android needs the access, open Android Settings,
+    # then continue after the explicit grant. A host-driven launcher tap is never
+    # accepted as evidence that PackageInstaller reopened MA.
+    permission_deadline = time.monotonic() + 35
+    prompt_dump = ""
+    button_bounds = ""
+    while time.monotonic() < permission_deadline:
+        if installed_version_code(adb_command()) == NEXT_CODE:
+            raise RuntimeError("MA installed the update before relaunch access was granted.")
+        subprocess.run(adb_command("shell", "uiautomator", "dump", "/sdcard/ma-update-window.xml"),
+                       check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        prompt_dump = subprocess.run(adb_command("shell", "cat", "/sdcard/ma-update-window.xml"),
+                                     check=False, capture_output=True, text=True, encoding="utf-8",
+                                     errors="replace", timeout=10).stdout
+        try:
+            root = ET.fromstring(prompt_dump)
+            for node in root.iter("node"):
+                if node.attrib.get("text") == "허용 설정":
+                    button_bounds = node.attrib.get("bounds", "")
+                    break
+        except ET.ParseError:
+            pass
+        if "업데이트 후 자동 재실행" in prompt_dump and button_bounds:
+            break
+        time.sleep(0.5)
+    if not button_bounds:
+        raise RuntimeError("MA did not show the one-time relaunch permission explanation; UI dump:\n"
+                           + prompt_dump[-8000:])
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", button_bounds)
+    if not bounds:
+        raise RuntimeError("Could not read MA's permission button bounds: " + button_bounds)
+    tap_x = (int(bounds.group(1)) + int(bounds.group(3))) // 2
+    tap_y = (int(bounds.group(2)) + int(bounds.group(4))) // 2
+    run(adb_command("shell", "input", "tap", str(tap_x), str(tap_y)))
+    settings_deadline = time.monotonic() + 15
+    settings_activity = ""
+    while time.monotonic() < settings_deadline:
+        settings_activity = subprocess.run(adb_command("shell", "dumpsys", "activity", "activities"),
+                                           check=False, capture_output=True, text=True,
+                                           encoding="utf-8", errors="replace", timeout=12).stdout
+        if re.search(r"(?:com\.android\.settings|com\.google\.android\.permissioncontroller)/",
+                     settings_activity):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("MA's permission button did not open Android Settings:\n" + settings_activity[-5000:])
+    run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "allow"))
+    overlay_appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
+                                                "SYSTEM_ALERT_WINDOW"), check=True,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    if "allow" not in overlay_appops.casefold():
+        raise RuntimeError("Android Settings did not grant the background-relaunch exception: " + overlay_appops)
+    run(adb_command("shell", "input", "keyevent", "4"))
 
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -344,6 +401,40 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         diagnostic_path.parent.mkdir(parents=True, exist_ok=True)
         diagnostic_path.write_text(failure, encoding="utf-8")
         raise RuntimeError(failure)
+    sdk_text = subprocess.run(adb_command("shell", "getprop", "ro.build.version.sdk"), check=True,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+    sdk_level = int(sdk_text)
+    expected_callback_marker = (
+        "MA received PackageInstaller completion launch" if sdk_level >= 34
+        else "Launched MA after PackageInstaller callback"
+    )
+    # ActivityManager can report the resumed Activity before the app's first
+    # lifecycle callback has written its log line. Wait for that callback rather
+    # than sampling logcat once and turning a valid relaunch into a race failure.
+    callback_log = ""
+    callback_deadline = time.monotonic() + 10
+    while time.monotonic() < callback_deadline:
+        callback_log = subprocess.run(
+            adb_command("logcat", "-d", "-s", "AutoUpdateInstall"), check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout
+        if expected_callback_marker in callback_log:
+            break
+        time.sleep(0.25)
+    if expected_callback_marker not in callback_log:
+        full_log = subprocess.run(adb_command("logcat", "-d", "-t", "3000"), check=False,
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+        relevant = [line for line in full_log.splitlines() if any(tag in line for tag in
+                     ("AutoUpdateInstall", "PackageInstaller", "ActivityTaskManager",
+                      "ActivityStarter", "BackgroundActivityStart", "AndroidRuntime"))]
+        diagnostic_path = ROOT / "app" / "build" / "outputs" / "avd-instrumentation" / "relaunch-callback-missing.txt"
+        diagnostic_path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic_path.write_text("MA was visible but PackageInstaller callback evidence was absent.\n"
+                                   + "Filtered callback log:\n" + callback_log
+                                   + "\nRelevant full logcat:\n" + "\n".join(relevant[-300:]),
+                                   encoding="utf-8")
+        raise RuntimeError("The launcher was visible without MA's PackageInstaller completion callback. "
+                           "SystemUI reopening MA does not count as success; see " + str(diagnostic_path))
     if installed_version_code(adb_command()) != NEXT_CODE or not process_id:
         raise RuntimeError("MA did not remain running on the newly installed version after callback relaunch.")
 
@@ -352,6 +443,11 @@ def main() -> int:
     if not ADB.is_file() or not EMULATOR.is_file():
         raise RuntimeError("Bundled Android SDK adb/emulator is missing.")
     devices = connected_emulators()
+    requested_serial = os.environ.get("MA_AUTOUPDATE_SERIAL", "").strip()
+    if requested_serial:
+        if not re.fullmatch(r"emulator-\d+", requested_serial) or requested_serial not in devices:
+            raise RuntimeError("MA_AUTOUPDATE_SERIAL must name a connected emulator; physical devices are never targeted.")
+        devices = [requested_serial]
     started_emulator = None
     if not devices:
         started_emulator = subprocess.Popen(
@@ -448,7 +544,7 @@ def main() -> int:
         run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c",
              str(ROOT / "build-mobile.cmd"), "debug"], env=base_env)
         baseline = ROOT / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
-        run([str(ADB), "install", str(baseline)])
+        run(adb("install", str(baseline)))
 
         corrupt_apk = b"this is not an Android package"
         corrupt_digest = hashlib.sha256(corrupt_apk).hexdigest()
