@@ -192,9 +192,10 @@ public final class AutoUpdateBaseFeedTest {
         ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
         AutoUpdateModule.Result forcedInstall = updater.installPending(null);
         android.util.Log.i("BaseAutoUpdateTest", "Forced old-source PackageInstaller state: " + forcedInstall.status);
-        assertTrue("Forced older source did not reach Android's installer boundary: " + forcedInstall.message,
-                "install-started".equals(forcedInstall.status) || "needs-permission".equals(forcedInstall.status));
-        assertTrue("Forced older-source package was lost before installer handoff.",
+        assertTrue("Forced older source did not reach Android's install/relaunch boundary: " + forcedInstall.message,
+                "install-started".equals(forcedInstall.status) || "needs-permission".equals(forcedInstall.status)
+                        || "needs-relaunch-access".equals(forcedInstall.status));
+        assertTrue("Forced older-source package was lost before Android's install/relaunch gate.",
                 !settings.pendingUpdatePath().isEmpty());
         updater.clearPendingUpdateAfterSuccess();
         ownsTestPendingUpdate = false;
@@ -213,9 +214,10 @@ public final class AutoUpdateBaseFeedTest {
         assertEquals(versionCode, settings.pendingUpdateVersionCode());
         AutoUpdateModule.Result install = updater.installPending(null);
         android.util.Log.i("BaseAutoUpdateTest", "PackageInstaller state: " + install.status);
-        assertTrue("The verified update must reach Android's installer boundary.",
-                "install-started".equals(install.status) || "needs-permission".equals(install.status));
-        assertTrue("Installer result must not lose the verified package.", !settings.pendingUpdatePath().isEmpty());
+        assertTrue("The verified update must reach Android's install/relaunch boundary.",
+                "install-started".equals(install.status) || "needs-permission".equals(install.status)
+                        || "needs-relaunch-access".equals(install.status));
+        assertTrue("Android's installation gate must not lose the verified package.", !settings.pendingUpdatePath().isEmpty());
     }
 
     @Test public void launchingTheBaseAppAutomaticallyChecksAndStagesAnUpdate() throws Exception {
@@ -231,7 +233,8 @@ public final class AutoUpdateBaseFeedTest {
                 boolean staged = !settings.pendingUpdatePath().isEmpty();
                 boolean installerBoundaryReached = settings.pendingUpdateAwaitingPermission()
                         || settings.pendingUpdateInstallSessionId() >= 0;
-                if (staged && installerBoundaryReached) break;
+                boolean relaunchAccessDialog = activeWindowContains("업데이트 후 자동 재실행");
+                if (staged && (installerBoundaryReached || relaunchAccessDialog)) break;
                 Thread.sleep(100L);
             }
             ownsTestPendingUpdate = !settings.pendingUpdatePath().isEmpty();
@@ -242,11 +245,13 @@ public final class AutoUpdateBaseFeedTest {
                     settings.pendingUpdateVersionCode());
             boolean permissionGate = settings.pendingUpdateAwaitingPermission();
             boolean installerSessionStarted = settings.pendingUpdateInstallSessionId() >= 0;
-            assertTrue("The verified automatic update did not reach either Android's permission gate or installer.",
-                    permissionGate || installerSessionStarted);
+            boolean relaunchAccessDialog = activeWindowContains("업데이트 후 자동 재실행");
+            assertTrue("The verified automatic update did not reach Android's install or relaunch gate.",
+                    permissionGate || installerSessionStarted || relaunchAccessDialog);
             android.util.Log.i("BaseAutoUpdateTest", permissionGate
                     ? "Automatic launch update reached Android permission gate"
-                    : "Automatic launch update created Android installer session");
+                    : installerSessionStarted ? "Automatic launch update created Android installer session"
+                    : "Automatic launch update reached Android's relaunch permission gate");
         }
     }
 
