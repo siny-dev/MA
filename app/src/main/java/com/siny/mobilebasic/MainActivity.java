@@ -851,8 +851,8 @@ public class MainActivity extends Activity {
             conversation.reset();
             dialogueMemory.clear();
         }
-        if (!assistantKeysConfigured()) {
-            showConversation("설정에서 Gemini API 키와 NAVER API HUB 장소 검색 키를 입력해 주세요.");
+        if (settings.geminiApiKey().trim().isEmpty()) {
+            showConversation("설정에서 Gemini API 키를 입력해 주세요.");
             showSettings();
             return;
         }
@@ -1044,6 +1044,12 @@ public class MainActivity extends Activity {
                 return;
             }
             if ("search_places".equals(name)) {
+                if (!assistantKeysConfigured()) {
+                    result.put("ok", false).put("reason", "place-search-not-configured")
+                            .put("say", "장소를 검색하려면 MA 설정에 네이버 장소 검색 키를 등록해 주세요.");
+                    live.sendToolResponse(id, name, result);
+                    return;
+                }
                 String request = args.optString("request", "").trim();
                 String query = args.optString("query", "").trim();
                 String scope = args.optString("scope", "new");
