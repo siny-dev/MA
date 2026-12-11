@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
     private TextView settingsUpdateStatus;
     private final PcmAudioRecorder recorder = new PcmAudioRecorder();
     private volatile GeminiLiveAssistantClient liveAssistant;
+    private Runnable liveReplyTimeout;
+    private static final long LIVE_REPLY_TIMEOUT_MS = 25_000L;
     private volatile long liveVerifiedTaskId;
     private volatile boolean liveVoiceCaptureActive;
     private volatile boolean liveRouteLaunchPending;
@@ -235,6 +237,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        clearLiveReplyTimeout();
         handler.removeCallbacksAndMessages(null);
         // AudioRecord.stop()/release can wait for a blocking read; never do that on the UI thread.
         recorder.cancelAsync();
@@ -859,6 +862,7 @@ public class MainActivity extends Activity {
             showConversation("마이크 권한을 허용한 뒤 말하기 버튼을 다시 눌러 주세요.");
             return;
         }
+        clearLiveReplyTimeout();
         activeDialogueInputGeneration = beginNewDialogueInput();
         liveRouteLaunchPending = false;
         try {
@@ -900,7 +904,7 @@ public class MainActivity extends Activity {
                 new GeminiLiveAssistantClient.Listener() {
                     @Override public void onReady() {
                         handler.post(() -> {
-                            if (liveAssistant == clientRef.get() && !recording.get())
+                            if (liveAssistant == clientRef.get() && !recording.get() && liveReplyTimeout == null)
                                 showConversation("MA가 AI와 연결됐어요. 말하기 버튼을 누르고 말씀해 주세요.");
                         });
                     }
@@ -942,8 +946,11 @@ public class MainActivity extends Activity {
                         liveRouteLaunchPending = false;
                         handler.post(() -> {
                             if (liveAssistant != active || isFinishing() || isDestroyed()) return;
+                            boolean wasWaiting = liveReplyTimeout != null;
+                            clearLiveReplyTimeout();
                             if (openRoute) openConfirmedTransitRoute();
                             else if (!assistantText.isEmpty()) showConversation("MA: " + assistantText);
+                            else if (wasWaiting) showConversation("AI 답변을 받지 못했어요. 다시 말씀해 주세요.");
                         });
                     }
 
@@ -951,6 +958,7 @@ public class MainActivity extends Activity {
                         GeminiLiveAssistantClient failed = clientRef.get();
                         handler.post(() -> {
                             if (liveAssistant != failed || isFinishing() || isDestroyed()) return;
+                            clearLiveReplyTimeout();
                             liveAssistant = null;
                             if (recording.get()) cancelVoiceInput();
                             if (failed != null) failed.close();
@@ -977,6 +985,17 @@ public class MainActivity extends Activity {
         showConversation("AI가 말씀을 듣고 답하고 있어요.");
         long inputGeneration = activeDialogueInputGeneration;
         GeminiLiveAssistantClient live = liveAssistant;
+        clearLiveReplyTimeout();
+        liveReplyTimeout = () -> {
+            liveReplyTimeout = null;
+            if (!isCurrentDialogueInput(inputGeneration) || liveAssistant != live) return;
+            liveAssistant = null;
+            liveRouteLaunchPending = false;
+            beginNewDialogueInput();
+            if (live != null) live.close();
+            sayAndShow("AI 답변이 늦어지고 있어요. 다시 말씀해 주세요.");
+        };
+        handler.postDelayed(liveReplyTimeout, LIVE_REPLY_TIMEOUT_MS);
         try {
             assistantWorker.execute(() -> {
                 boolean capturedSignal = false;
@@ -991,9 +1010,11 @@ public class MainActivity extends Activity {
                     String message = captureError == null || captureError.trim().isEmpty()
                             ? "목소리가 잘 들어오지 않았어요. 마이크를 누르고 조금 더 크게 말씀해 주세요."
                             : messageForAssistantError(new java.io.IOException(captureError));
-                    postConversation(message);
-                } else {
-                    postConversation("AI가 바로 답하고 있어요.");
+                    handler.post(() -> {
+                        if (!isCurrentDialogueInput(inputGeneration) || liveReplyTimeout == null) return;
+                        clearLiveReplyTimeout();
+                        showConversation(message);
+                    });
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -1001,8 +1022,14 @@ public class MainActivity extends Activity {
             finishingRecording.set(false);
             recorder.cancelAsync();
             if (live != null) live.endUserTurn();
+            clearLiveReplyTimeout();
             sayAndShow("AI 대화를 마치지 못했어요. 다시 말씀해 주세요.");
         }
+    }
+
+    private void clearLiveReplyTimeout() {
+        if (liveReplyTimeout != null) handler.removeCallbacks(liveReplyTimeout);
+        liveReplyTimeout = null;
     }
 
     private void handleLiveFunctionCall(GeminiLiveAssistantClient live, String id, String name,
