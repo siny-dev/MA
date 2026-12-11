@@ -26,7 +26,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Streams microphone audio to Gemini and plays its native voice response as it arrives. */
 public final class GeminiLiveAssistantClient implements Closeable {
-    private static final String ENDPOINT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+    // OkHttp upgrades the HTTPS request to a secure WebSocket. HttpUrl only accepts HTTP(S).
+    private static final String ENDPOINT = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     private static final long MAX_QUEUED_BYTES = 2 * 1024 * 1024;
     private final Object lock = new Object();
     private final OkHttpClient http = new OkHttpClient.Builder()
