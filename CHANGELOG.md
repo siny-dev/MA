@@ -1,3 +1,10 @@
+## 1.0.082 (2026-12-12) — 마이크 시작 오류 수정
+
+- 재현: LDPlayer에 설치된 1.0.081에서 마이크 권한을 허용한 상태로 말하기를 길게 눌렀다. OkHttp URL 파싱 중 null 참조 오류가 표시됐고 녹음이 시작되지 않았다.
+- 원인과 수정: HttpUrl에 wss 주소를 직접 넘겼다. HTTPS 주소로 요청을 만들고 OkHttp가 보안 WebSocket으로 연결하도록 수정했다. 커밋 cc1b204.
+- 검증: 수정 후 Gradle 단위 테스트 통과. LDPlayer의 실제 녹음과 Gemini 응답은 확인 대기.
+- 배포: 서명된 후보 1.0.082 (1443) 게시. 첫 승격 시 전용 AVD가 꺼져 있어 중단됐다.
+
 ## 1.0.078 development (2026-12-08)
 
 - Explicitly relaunch MA from the foreground PackageInstaller callback after a verified update, even when Android removed the previous MA task.
