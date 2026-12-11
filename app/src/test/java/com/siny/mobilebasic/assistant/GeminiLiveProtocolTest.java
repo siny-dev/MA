@@ -12,7 +12,7 @@ public final class GeminiLiveProtocolTest {
     @Test public void setupUsesNativeAudioAndOneConversationalLiveSession() throws Exception {
         JSONObject setup = GeminiLiveProtocol.setupMessage().getJSONObject("setup");
 
-        assertEquals("models/gemini-3.8-live", setup.getString("model"));
+        assertEquals("models/gemini-3.1-flash-live-preview", setup.getString("model"));
         assertEquals("AUDIO", setup.getJSONObject("generationConfig")
                 .getJSONArray("responseModalities").getString(0));
         assertTrue(setup.has("inputAudioTranscription"));

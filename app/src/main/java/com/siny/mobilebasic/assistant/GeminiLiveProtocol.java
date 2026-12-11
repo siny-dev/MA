@@ -8,7 +8,7 @@ import android.util.Base64;
 
 /** JSON framing for Gemini Live's bidirectional audio protocol. */
 public final class GeminiLiveProtocol {
-    public static final String MODEL = "models/gemini-3.8-live";
+    public static final String MODEL = "models/gemini-3.1-flash-live-preview";
     private GeminiLiveProtocol() { }
 
     public static JSONObject setupMessage() throws JSONException {
