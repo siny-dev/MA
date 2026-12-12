@@ -502,7 +502,7 @@ public final class NaverPlaceRelevance {
         String text = safe(request);
         for (String city : SHORT_CITIES) {
             Pattern shortCity = Pattern.compile("(?<![가-힣0-9])" + Pattern.quote(city)
-                    + "(?=역|대|$|[\\s,·])");
+                    + "(?=역|대|에서|으로|에|은|는|이|의|로|$|[\\s,·])");
             if (shortCity.matcher(text).find()) addArea(areas, city);
         }
         List<String> result = new ArrayList<>(areas);

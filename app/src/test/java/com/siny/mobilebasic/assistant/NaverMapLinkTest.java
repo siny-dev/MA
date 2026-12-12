@@ -21,6 +21,20 @@ public final class NaverMapLinkTest {
         assertTrue(throwsForNull());
     }
 
+    @Test public void directSearchUsesTheOriginalEncodedQueryAndAppIdentity() {
+        String uri = NaverMapLink.searchUri("부산 금정구 서동 피부과");
+        assertTrue(uri.startsWith("nmap://search?query="));
+        assertTrue(uri.contains("%EB%B6%80%EC%82%B0%20%EA%B8%88%EC%A0%95%EA%B5%AC%20%EC%84%9C%EB%8F%99%20%ED%94%BC%EB%B6%80%EA%B3%BC"));
+        assertTrue(uri.endsWith("&appname=com.siny.apps.ma_3c44c3e1b8"));
+    }
+
+    @Test public void directSearchRejectsAnEmptyQuery() {
+        try {
+            NaverMapLink.searchUri(" ");
+            throw new AssertionError("Empty query should be rejected");
+        } catch (IllegalArgumentException expected) { }
+    }
+
     private boolean throwsForNull() {
         try { NaverMapLink.publicTransitUri(null); return false; }
         catch (IllegalArgumentException expected) { return true; }

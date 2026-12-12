@@ -5,7 +5,7 @@ import android.net.Uri;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
-/** Builds the official NAVER Maps public-transit route handoff from a confirmed coordinate. */
+/** Builds official NAVER Maps URL Scheme handoffs. */
 public final class NaverMapLink {
     private NaverMapLink() { }
 
@@ -18,6 +18,16 @@ public final class NaverMapLink {
         return "nmap://route/public?dlat=" + destination.latitude
                 + "&dlng=" + destination.longitude
                 + "&dname=" + encode(destination.name)
+                + "&appname=com.siny.apps.ma_3c44c3e1b8";
+    }
+
+    public static Uri search(String query) {
+        return Uri.parse(searchUri(query));
+    }
+
+    public static String searchUri(String query) {
+        if (query == null || query.trim().isEmpty()) throw new IllegalArgumentException("Search query required");
+        return "nmap://search?query=" + encode(query.trim())
                 + "&appname=com.siny.apps.ma_3c44c3e1b8";
     }
 

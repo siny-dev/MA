@@ -18,7 +18,6 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -121,6 +120,7 @@ public class MainActivity extends Activity {
     private final Object assistantRequestLock = new Object();
     private final AtomicReference<GeminiAssistantClient> activeAssistantClient = new AtomicReference<>();
     private final AtomicLong destinationTaskSequence = new AtomicLong();
+    private final AtomicLong typedPlaceSearchSequence = new AtomicLong();
     private volatile long activeDialogueInputGeneration;
     private volatile long activeDestinationTaskId;
     private final DestinationConversation conversation = new DestinationConversation();
@@ -321,39 +321,25 @@ public class MainActivity extends Activity {
         root.addView(header, new LinearLayout.LayoutParams(-1, dp(146)));
 
         root.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 0.95f));
-        microphoneButton = new Button(this);
-        microphoneButton.setText("말하기");
-        microphoneButton.setTextSize(25);
-        microphoneButton.setTextColor(0xffffffff);
-        microphoneButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        microphoneButton.setAllCaps(false);
-        microphoneButton.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_ma_microphone, 0, 0, 0);
-        microphoneButton.setCompoundDrawablePadding(dp(10));
-        microphoneButton.setMinHeight(dp(70));
-        microphoneButton.setPadding(dp(16), 0, dp(16), 0);
-        GradientDrawable micBackground = new GradientDrawable();
-        micBackground.setColor(0xff07877d);
-        micBackground.setCornerRadius(dp(64));
-        microphoneButton.setBackground(micBackground);
-        microphoneButton.setContentDescription("누르고 말하기. 손가락을 떼면 음성을 보냅니다.");
-        microphoneButton.setOnClickListener(v -> { });
-        microphoneButton.setOnTouchListener((view, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                startVoiceInput();
-                return true;
-            }
-            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                // ACTION_CANCEL is still a forced finger-up for a held-to-talk gesture.
-                // Submit what was captured instead of silently discarding a senior user's utterance.
-                finishVoiceInput();
-                if (event.getAction() == MotionEvent.ACTION_UP) view.performClick();
-                return true;
-            }
+        EditText placeQuery = new EditText(this);
+        placeQuery.setHint("예: 부산 금정구 서동 피부과");
+        placeQuery.setContentDescription("장소 검색어");
+        placeQuery.setTextSize(21);
+        placeQuery.setSingleLine(true);
+        placeQuery.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        root.addView(placeQuery, new LinearLayout.LayoutParams(-1, dp(58)));
+
+        Button searchPlaces = new Button(this);
+        searchPlaces.setText("장소 검색");
+        searchPlaces.setTextSize(22);
+        searchPlaces.setAllCaps(false);
+        searchPlaces.setOnClickListener(view -> searchTypedPlaces(placeQuery, searchPlaces));
+        placeQuery.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            searchPlaces.performClick();
             return true;
         });
-        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(dp(164), dp(70));
-        micParams.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(microphoneButton, micParams);
+        root.addView(searchPlaces, new LinearLayout.LayoutParams(-1, dp(60)));
 
         conversationStatus = new TextView(this);
         conversationStatus.setTextSize(18);
@@ -820,6 +806,132 @@ public class MainActivity extends Activity {
         } catch (RejectedExecutionException e) {
             updateRunning.set(false);
             Toast.makeText(this, "롤백 작업을 시작하지 못했습니다.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void searchTypedPlaces(EditText input, Button button) {
+        String query = input.getText().toString().trim();
+        if (query.isEmpty()) {
+            input.setError("검색할 장소를 입력해 주세요.");
+            return;
+        }
+        String keyId = settings.naverApiKeyId();
+        String key = settings.naverApiKey();
+        if (keyId.trim().isEmpty() || key.trim().isEmpty()) {
+            showTypedPlaceSearchFallback(query, "NAVER 지역 검색 키가 설정되지 않았어요. 설정에서 Client ID와 Client Secret을 저장해 주세요.");
+            return;
+        }
+        button.setEnabled(false);
+        showConversation("장소를 찾고 있어요.");
+        long requestId = typedPlaceSearchSequence.incrementAndGet();
+        Runnable deadline = () -> {
+            if (!typedPlaceSearchSequence.compareAndSet(requestId, requestId + 1L)) return;
+            button.setEnabled(true);
+            showTypedPlaceSearchFallback(query,
+                    "NAVER 장소 검색이 12초 안에 응답하지 않았어요. 잠시 뒤 다시 시도해 주세요.");
+        };
+        handler.postDelayed(deadline, 12_000L);
+        try {
+            assistantWorker.execute(() -> {
+                try {
+                    List<PlaceCandidate> places = new NaverPlaceSearchClient().search(query, keyId, key);
+                    handler.post(() -> {
+                        if (typedPlaceSearchSequence.get() != requestId || isFinishing() || isDestroyed()) return;
+                        handler.removeCallbacks(deadline);
+                        button.setEnabled(true);
+                        if (!query.equals(input.getText().toString().trim())) {
+                            showConversation("");
+                            return;
+                        }
+                        if (places.isEmpty()) {
+                            showConversation("검색 결과가 없어요. 지역이나 장소 이름을 더 자세히 입력해 주세요.");
+                            return;
+                        }
+                        NaverPlaceRelevance.Result relevance = NaverPlaceRelevance.filter(
+                                query, query, places);
+                        if (!relevance.accepted()) {
+                            showConversation(messageForUnverifiedPlace(relevance.rejectionReason));
+                            return;
+                        }
+                        List<PlaceCandidate> matchingPlaces = new ArrayList<>();
+                        for (int index : relevance.indexes) matchingPlaces.add(places.get(index));
+                        showConversation("");
+                        String[] labels = new String[matchingPlaces.size()];
+                        for (int i = 0; i < matchingPlaces.size(); i++) {
+                            PlaceCandidate place = matchingPlaces.get(i);
+                            labels[i] = place.name + "\n" + place.displayAddress();
+                        }
+                        new AlertDialog.Builder(this)
+                                .setTitle("갈 장소를 선택해 주세요")
+                                .setItems(labels, (dialog, index) -> openTypedTransitRoute(matchingPlaces.get(index)))
+                                .setNegativeButton("닫기", null)
+                                .show();
+                    });
+                } catch (java.io.IOException failure) {
+                    handler.post(() -> {
+                        if (typedPlaceSearchSequence.get() != requestId || isFinishing() || isDestroyed()) return;
+                        handler.removeCallbacks(deadline);
+                        button.setEnabled(true);
+                        showTypedPlaceSearchFallback(query, failure.getMessage() == null
+                                ? "NAVER 장소 검색에 실패했어요." : failure.getMessage());
+                    });
+                }
+            });
+        } catch (RejectedExecutionException failure) {
+            handler.removeCallbacks(deadline);
+            button.setEnabled(true);
+            showConversation("잠깐 뒤 다시 검색해 주세요.");
+        }
+    }
+
+    private void showTypedPlaceSearchFallback(String query, String message) {
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("장소 검색을 완료하지 못했어요")
+                .setMessage(message + "\n\n입력한 검색어 그대로 네이버 지도에서 찾아볼 수 있어요.")
+                .setPositiveButton("네이버 지도에서 검색", (shown, which) -> openNaverMapSearch(query))
+                .setNegativeButton("닫기", null);
+        if (message.contains("인증") || message.contains("권한") || message.contains("설정")) {
+            dialog.setNeutralButton("API 설정", (shown, which) -> showSettings());
+        }
+        dialog.show();
+    }
+
+    private void openNaverMapSearch(String query) {
+        if (!isNaverMapsInstalled()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("네이버 지도 설치")
+                    .setMessage("네이버 지도 앱을 설치하면 ‘" + query + "’를 바로 검색할 수 있어요.")
+                    .setPositiveButton("설치 페이지", (dialog, which) -> openNaverMapsStore())
+                    .setNegativeButton("닫기", null)
+                    .show();
+            return;
+        }
+        Intent search = new Intent(Intent.ACTION_VIEW, NaverMapLink.search(query))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage("com.nhn.android.nmap");
+        try {
+            startActivity(search);
+        } catch (android.content.ActivityNotFoundException | SecurityException failure) {
+            showConversation("네이버 지도 검색을 열지 못했어요.");
+        }
+    }
+
+    private void openTypedTransitRoute(PlaceCandidate place) {
+        if (!isNaverMapsInstalled()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("네이버 지도 설치")
+                    .setMessage(place.name + "\n" + place.displayAddress()
+                            + "\n네이버 지도 앱을 설치하면 대중교통 길찾기를 열 수 있어요.")
+                    .setPositiveButton("설치 페이지", (dialog, which) -> openNaverMapsStore())
+                    .setNegativeButton("닫기", null)
+                    .show();
+            return;
+        }
+        Intent route = new Intent(Intent.ACTION_VIEW, NaverMapLink.publicTransit(place))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage("com.nhn.android.nmap");
+        try {
+            startActivity(route);
+        } catch (android.content.ActivityNotFoundException | SecurityException failure) {
+            showConversation("네이버 지도에서 길찾기를 열지 못했어요.");
         }
     }
 
@@ -1704,8 +1816,10 @@ public class MainActivity extends Activity {
                 && !settings.naverApiKey().trim().isEmpty();
         boolean geminiConfigured = !settings.geminiApiKey().trim().isEmpty();
         assistantHelp.setText("Gemini: " + (geminiConfigured ? "설정됨" : "설정 필요")
-                + "\nNAVER API HUB 장소 검색: " + (naverConfigured ? "설정됨" : "설정 필요")
-                + "\n음성 녹음은 Gemini에 전송되고, 장소 검색에는 NAVER API HUB를 사용합니다. 비워 둔 항목은 저장된 값을 유지합니다.");
+                + "\nNAVER API HUB 장소 검색 키: " + (naverConfigured ? "저장됨 · 검색 권한은 별도 확인" : "설정 필요")
+                + "\n음성 녹음은 Gemini에 전송되고, 장소 검색에는 NAVER API HUB를 사용합니다. "
+                + "Client ID와 Secret 저장 여부만 표시하며, 네이버 앱에 지역 검색 API가 선택돼야 실제 검색됩니다. "
+                + "비워 둔 항목은 저장된 값을 유지합니다.");
         form.addView(assistantHelp);
         TextView voiceHelp = new TextView(this);
         voiceHelp.setText("음성 답변은 같은 NAVER 키로 CLOVA Voice를 시도하고, 사용할 수 없으면 휴대폰 기본 음성으로 읽습니다.");

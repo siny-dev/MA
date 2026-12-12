@@ -28,6 +28,38 @@ public final class NaverPlaceRelevanceTest {
         assertEquals(Collections.singletonList(2), result.indexes);
     }
 
+    @Test public void everydayKoreanAreaPhrasingsKeepTheClinicAndRejectLookalikes() {
+        String[] requests = {
+                "부산 금정구 서동 피부과",
+                "부산시 금정구 서동에 피부과",
+                "부산광역시 금정구 서동에 있는 피부과",
+                "부산에 있는 서동 피부과",
+                "부산에서 서동 피부과 찾아줘",
+                "금정구 서동 피부과 찾아줘"
+        };
+        PlaceCandidate wrongCategory = candidate("서동내과", "병원 > 내과",
+                "부산광역시 금정구 서동 456", "부산광역시 금정구 서동로 20");
+        PlaceCandidate wrongNeighborhood = candidate("다른동피부과", "병원 > 피부과",
+                "부산광역시 금정구 장전동 123", "부산광역시 금정구 장전로 10");
+        PlaceCandidate sameNameWrongCity = candidate("이종호피부과", "병원 > 피부과",
+                "대구광역시 동구 서동 123", "대구광역시 동구 서동로 10");
+        PlaceCandidate correct = candidate("이종호피부과", "병원 > 피부과",
+                "부산광역시 금정구", "부산광역시 금정구 서동로 10");
+
+        for (String request : requests) {
+            String query = NaverPlaceRelevance.resolveSearchQuery(
+                    "", request, request, "서동 피부과");
+            assertEquals("Intent preflight failed for: " + request, "",
+                    NaverPlaceRelevance.preflight(request, query, request));
+            NaverPlaceRelevance.Result result = NaverPlaceRelevance.filter(request, query, request,
+                    Arrays.asList(wrongCategory, wrongNeighborhood, sameNameWrongCity, correct));
+            assertTrue("No verified candidate for: " + request + " / " + result.rejectionReason,
+                    result.accepted());
+            assertEquals("A category or area lookalike passed for: " + request,
+                    Collections.singletonList(3), result.indexes);
+        }
+    }
+
     @Test public void cannotConfirmDoctorCredentialsFromPlaceCategoryAlone() {
         PlaceCandidate clinic = candidate("이종호피부과", "병원 > 피부과",
                 "부산광역시 금정구 서동 123", "부산광역시 금정구 서동로 10");
@@ -264,8 +296,13 @@ public final class NaverPlaceRelevanceTest {
     @Test public void neighborhoodMayMatchVerifiedRoadAddressSuffix() {
         PlaceCandidate clinic = candidate("이종호피부과", "병원 > 피부과",
                 "부산광역시 금정구", "부산광역시 금정구 서동로 10");
-        List<PlaceCandidate> places = Collections.singletonList(clinic);
-        assertTrue(NaverPlaceRelevance.filter("서동 피부과", "서동 피부과", places).accepted());
+        PlaceCandidate sameNeighborhoodWrongCity = candidate("이종호피부과", "병원 > 피부과",
+                "대구광역시 동구 서동", "대구광역시 동구 서동로 10");
+        List<PlaceCandidate> places = Arrays.asList(clinic, sameNeighborhoodWrongCity);
+        NaverPlaceRelevance.Result result = NaverPlaceRelevance.filter(
+                "부산 금정구 서동 피부과", "부산 금정구 서동 피부과", places);
+        assertTrue(result.rejectionReason, result.accepted());
+        assertEquals(Collections.singletonList(0), result.indexes);
     }
 
     @Test public void emptyOrMismatchedResultsCannotBecomeModelCandidates() {

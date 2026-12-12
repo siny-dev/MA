@@ -11,6 +11,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -84,6 +85,10 @@ public final class GeminiLiveAssistantClient implements Closeable {
 
                 @Override public void onMessage(WebSocket webSocket, String text) {
                     receive(text);
+                }
+
+                @Override public void onMessage(WebSocket webSocket, ByteString bytes) {
+                    receive(bytes.utf8());
                 }
 
                 @Override public void onFailure(WebSocket webSocket, Throwable error, Response response) {
