@@ -13,7 +13,6 @@ import android.os.Build;
 import android.provider.Settings;
 
 import com.siny.mobilebasic.AppIdentity;
-import com.siny.mobilebasic.MainActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -344,33 +343,20 @@ public final class AutoUpdateModule {
                     }
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;
                     if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                    PendingIntent callback;
-                    if (usesInstallResultReceiver(Build.VERSION.SDK_INT)) {
-                        // Android 15+ blocks PackageInstaller's direct system-to-Activity
-                        // callback unless the system sender opts in. Relay through MA's
-                        // receiver, which sends the launcher PendingIntent with explicit BAL
-                        // sender privileges after PackageManager has replaced the package.
-                        Intent launchIntent=new Intent(context,MainActivity.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                        ActivityOptions launchOptions=installerCallbackActivityOptions();
-                        PendingIntent launchRequest=PendingIntent.getActivity(context,sessionId,launchIntent,flags,
-                                launchOptions==null?null:launchOptions.toBundle());
-                        Intent resultIntent=new Intent(context,UpdateInstallResultReceiver.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                                .putExtra(UpdateInstallResultReceiver.EXTRA_LAUNCH_REQUEST,launchRequest);
-                        callback=PendingIntent.getBroadcast(context,sessionId,resultIntent,flags);
-                    } else {
-                        Intent callbackIntent=new Intent(context,MainActivity.class)
-                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
-                        ActivityOptions callbackOptions=installerCallbackActivityOptions();
-                        callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
-                                callbackOptions==null?null:callbackOptions.toBundle());
-                    }
+                    // Let PackageInstaller deliver its system-sent completion PendingIntent
+                    // directly to this foreground callback Activity. A receiver relay attempts
+                    // a second background activity launch and Android 16 blocks that launch
+                    // even when both PendingIntent BAL opt-ins are present.
+                    Intent callbackIntent=new Intent(context,UpdateStatusActivity.class)
+                            .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    ActivityOptions callbackOptions=installerCallbackActivityOptions();
+                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
+                            callbackOptions==null?null:callbackOptions.toBundle());
+                    android.util.Log.i("AutoUpdateInstall",
+                            "Committing PackageInstaller session with direct UpdateStatusActivity callback");
                     // PackageInstaller refuses commit while any write stream remains open.
                     session.commit(callback.getIntentSender());
                 }
@@ -410,10 +396,6 @@ public final class AutoUpdateModule {
         }
         if (sdkInt >= 34) return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
         return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED;
-    }
-
-    static boolean usesInstallResultReceiver(int sdkInt) {
-        return sdkInt >= 35;
     }
 
     /** Sender-side BAL opt-in retained for PackageInstaller callbacks created by older MA releases. */

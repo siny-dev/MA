@@ -10,7 +10,7 @@ import android.content.pm.PackageInstaller;
 import org.junit.Test;
 
 public final class AutoUpdateInstallPolicyTest {
-    @Test public void installerCallbackUsesAndroid16PrivilegedSenderMode() {
+    @Test public void packageInstallerCompletionUsesForegroundActivityHandoff() {
         assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED,
                 AutoUpdateModule.installerCallbackActivityStartMode(33));
         assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,

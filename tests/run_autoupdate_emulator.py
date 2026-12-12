@@ -254,6 +254,21 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("Android did not launch the installed MA app after staging its update:\n"
                            + launch_diagnostics)
 
+    # Exercise completion while MA is backgrounded, like a user leaving during its update.
+    time.sleep(0.25)
+    run(adb_command("shell", "input", "keyevent", "KEYCODE_HOME"))
+    home_deadline = time.monotonic() + 10
+    while time.monotonic() < home_deadline:
+        foreground = subprocess.run(
+            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+        ).stdout
+        if not re.search(r"(?:topResumedActivity|mResumedActivity).*?" + re.escape(PACKAGE), foreground):
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("The AVD did not leave MA in the background before PackageInstaller completion.")
+
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         current = installed_version_code(adb_command())
@@ -347,7 +362,10 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
     sdk_text = subprocess.run(adb_command("shell", "getprop", "ro.build.version.sdk"), check=True,
                               capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     sdk_level = int(sdk_text)
-    expected_callback_markers = ("MA received PackageInstaller completion launch",)
+    expected_callback_markers = (
+        "Installed version verified; launching updated MA",
+        "Launched MA after PackageInstaller callback",
+    )
     # ActivityManager can report the resumed Activity before the app's first
     # lifecycle callback has written its log line. Wait for that callback rather
     # than sampling logcat once and turning a valid relaunch into a race failure.

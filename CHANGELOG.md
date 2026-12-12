@@ -1,3 +1,10 @@
+## 1.0.097 — 자동 업데이트 뒤 MA 재실행 수정
+
+- 1.0.096 자동 업데이트는 LDPlayer에서 패키지 설치에는 성공했지만 MA가 다시 열리지 않았다. Android 로그에서 PackageInstaller가 receiver를 호출한 뒤 receiver가 다시 Activity를 띄우는 경로가 백그라운드 실행 제한에 막힌 것을 확인했다.
+- 완료 콜백을 receiver relay에서 PackageInstaller가 직접 호출하는 비공개 UpdateStatusActivity로 변경했다. 그 Activity가 실제 설치 버전을 확인한 뒤 MA 화면을 연다. 기존 receiver는 이미 발급된 이전 버전 콜백 호환용으로 유지한다.
+- 에뮬레이터 릴리스 게이트를 바꿔 설치 직전에 MA를 홈으로 보내 백그라운드 상태에서 설치·재실행을 확인한다. 성공은 설치 버전, callback Activity, MainActivity 재개 및 실행 프로세스가 모두 확인된 경우로 제한한다.
+- 새 버전 코드는 1608로 올려 현재 공개 stable 롤백 카탈로그의 최대 설치 코드 1607보다 높게 했다.
+
 ## 1.0.096 — NAVER 401 앱 인증 출처 구분
 
 - 실제 기기 검색에서 NAVER API HUB가 `Authentication information are missing`를 반환한 상황을 확인했다. MA에는 ID·Secret이 저장되어 요청까지 진행되므로, 오류 안내가 앱 저장/헤더 설정을 반복 확인시키지 않고 NAVER API HUB 지역 검색 권한이 켜진 동일 애플리케이션의 인증 정보인지 안내하도록 수정했다.
@@ -8,7 +15,7 @@
 
 - Android 15 이상에서 PackageInstaller 완료 콜백을 앱 소유 receiver로 전달하고, receiver가 MA 시작 PendingIntent를 명시적인 background-launch 허용 옵션과 함께 실행하도록 변경.
 - 재실행을 위해 `SYSTEM_ALERT_WINDOW` 권한을 요구하고 설정 화면을 띄우던 경로를 제거.
-- 배포 전 격리된 Android 에뮬레이터에서 실제 PackageInstaller 교체 후 재실행까지 확인하도록 릴리스 게이트를 사용.
+- 당시 격리 AVD가 MA 화면을 전경에 둔 채 통과했다. 이후 LDPlayer에서 1.0.096 설치 후 재실행이 실패하는 것이 확인되어, 이 결과만으로 백그라운드 재실행이 검증된 것으로 보지 않는다. 1.0.097에서 백그라운드 조건을 재현하는 릴리스 게이트로 교체.
 
 ## 1.0.094 — NAVER 401 원인 구분
 

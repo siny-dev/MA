@@ -23,31 +23,23 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
-/** Exercises the real PackageInstaller callback into MA's launcher activity after replacement. */
+/** Exercises PackageInstaller completion after package replacement and requires a direct Activity handoff. */
 @RunWith(AndroidJUnit4.class)
 public final class AutoUpdateInstallIntegrationTest {
-    @Test public void packageInstallerCallbackUsesReceiverRelayOnAndroid15Plus() throws Exception {
-        assertFalse(AutoUpdateModule.usesInstallResultReceiver(34));
-        assertTrue(AutoUpdateModule.usesInstallResultReceiver(35));
-        assertTrue(AutoUpdateModule.usesInstallResultReceiver(36));
-        assertTrue(AutoUpdateModule.usesInstallResultReceiver(37));
-
+    @Test public void packageInstallerCompletionTargetsDirectStatusActivity() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
-        assertNotNull("Keep the receiver declared for PackageInstaller sessions created by older MA releases.",
-                context.getPackageManager().getReceiverInfo(
-                        new ComponentName(context, UpdateInstallResultReceiver.class), 0));
+        android.content.pm.ActivityInfo callback = context.getPackageManager().getActivityInfo(
+                new ComponentName(context, UpdateStatusActivity.class), 0);
+        assertNotNull(callback);
+        assertFalse(callback.exported);
+        assertNotNull(context.getPackageManager().getReceiverInfo(
+                new ComponentName(context, UpdateInstallResultReceiver.class), 0));
 
         if (Build.VERSION.SDK_INT >= 34) {
             ActivityOptions creator = AutoUpdateModule.installerCallbackActivityOptions();
-            assertNotNull("The PackageInstaller callback creator must opt in to BAL.", creator);
+            assertNotNull(creator);
             assertEquals(AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
                     creator.getPendingIntentCreatorBackgroundActivityStartMode());
-        }
-        if (Build.VERSION.SDK_INT >= 35) {
-            ActivityOptions sender = AutoUpdateModule.installerCallbackSenderActivityOptions();
-            assertNotNull("The app-owned relay sender must opt in to BAL on Android 15+.", sender);
-            assertEquals(AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
-                    sender.getPendingIntentBackgroundActivityStartMode());
         }
     }
 
