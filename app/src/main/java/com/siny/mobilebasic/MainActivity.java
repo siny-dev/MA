@@ -1782,6 +1782,15 @@ public class MainActivity extends Activity {
         geminiKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.geminiApiKey().isEmpty()) geminiKey.setHint("저장된 키 유지 중 · 바꾸려면 새 키 입력");
         form.addView(geminiKey);
+        TextView geminiKeyStatus = credentialStatus("Gemini", settings.geminiApiKey());
+        form.addView(geminiKeyStatus);
+        Button checkGeminiKey = actionButton("Gemini 키 연결 확인");
+        checkGeminiKey.setOnClickListener(v -> {
+            String typed = geminiKey.getText().toString().trim();
+            String key = typed.isEmpty() ? settings.geminiApiKey() : typed;
+            checkGeminiCredential(key, typed.isEmpty(), geminiKeyStatus, checkGeminiKey);
+        });
+        form.addView(checkGeminiKey, actionParams());
         Button getGeminiKey = actionButton("Gemini 무료 API 키 받기");
         getGeminiKey.setOnClickListener(v -> {
             try {
@@ -1801,11 +1810,25 @@ public class MainActivity extends Activity {
         naverId.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.naverApiKeyId().isEmpty()) naverId.setHint("저장된 Client ID 유지 중 · 바꾸려면 새 값 입력");
         form.addView(naverId);
+        TextView naverIdStatus = credentialStatus("NAVER Client ID", settings.naverApiKeyId());
+        form.addView(naverIdStatus);
         EditText naverSecret = field("NAVER API HUB Client Secret", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         naverSecret.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.naverApiKey().isEmpty()) naverSecret.setHint("저장된 Secret 유지 중 · 바꾸려면 새 값 입력");
         form.addView(naverSecret);
+        TextView naverSecretStatus = credentialStatus("NAVER Client Secret", settings.naverApiKey());
+        form.addView(naverSecretStatus);
+        Button checkNaverKey = actionButton("NAVER 장소 검색 키 확인");
+        checkNaverKey.setOnClickListener(v -> {
+            String typedId = naverId.getText().toString().trim();
+            String typedSecret = naverSecret.getText().toString().trim();
+            String id = typedId.isEmpty() ? settings.naverApiKeyId() : typedId;
+            String secret = typedSecret.isEmpty() ? settings.naverApiKey() : typedSecret;
+            checkNaverCredential(id, secret, typedId.isEmpty() && typedSecret.isEmpty(),
+                    naverIdStatus, naverSecretStatus, checkNaverKey);
+        });
+        form.addView(checkNaverKey, actionParams());
         TextView backupHelp = new TextView(this);
         backupHelp.setText("저장 버튼을 누르면 MA 전용 설정 파일에 자동 저장됩니다. 파일명은 자동으로 정해지며 다른 백업 파일도 불러올 수 있습니다.");
         backupHelp.setTextSize(13);
@@ -1966,6 +1989,91 @@ public class MainActivity extends Activity {
         input.setText(value);
         input.setInputType(inputType);
         return input;
+    }
+
+    private TextView credentialStatus(String label, String value) {
+        TextView status = new TextView(this);
+        status.setTextSize(13);
+        status.setTextColor(0xff52616a);
+        status.setPadding(dp(4), dp(2), dp(4), dp(6));
+        status.setText(maskedCredentialStatus(label, value));
+        return status;
+    }
+
+    private String maskedCredentialStatus(String label, String value) {
+        if (value == null || value.trim().isEmpty()) return label + ": 저장 안 됨";
+        String trimmed = value.trim();
+        String suffix = trimmed.substring(Math.max(0, trimmed.length() - 4));
+        return label + ": 저장됨 · 끝 4자리 ••••" + suffix;
+    }
+
+    private void checkGeminiCredential(String key, boolean usingSavedValue, TextView status, Button button) {
+        if (key == null || key.trim().isEmpty()) {
+            status.setText("Gemini: 저장된 키가 없어요. 키를 입력한 뒤 저장하세요.");
+            return;
+        }
+        status.setText(usingSavedValue ? "Gemini: 저장된 키 연결 확인 중…" : "Gemini: 입력한 키 연결 확인 중…");
+        button.setEnabled(false);
+        try {
+            assistantWorker.execute(() -> {
+                String result;
+                try {
+                    new GeminiAssistantClient(key).checkConnection();
+                    result = "Gemini: " + (usingSavedValue ? "저장된 키" : "입력한 키") + " 인증 성공";
+                } catch (Exception e) {
+                    result = "Gemini: 인증 실패 · " + safeApiError(e);
+                }
+                String finalResult = result;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    status.setText(finalResult);
+                    button.setEnabled(true);
+                });
+            });
+        } catch (RejectedExecutionException e) {
+            status.setText("Gemini: 연결 확인을 시작하지 못했습니다.");
+            button.setEnabled(true);
+        }
+    }
+
+    private void checkNaverCredential(String id, String secret, boolean usingSavedValue,
+                                      TextView idStatus, TextView secretStatus, Button button) {
+        if (id == null || id.trim().isEmpty() || secret == null || secret.trim().isEmpty()) {
+            idStatus.setText("NAVER Client ID와 Secret을 모두 입력한 뒤 확인하세요.");
+            return;
+        }
+        idStatus.setText(usingSavedValue ? "NAVER: 저장된 ID·Secret 인증 확인 중…" : "NAVER: 입력한 ID·Secret 인증 확인 중…");
+        secretStatus.setText("장소 검색 권한도 함께 확인합니다.");
+        button.setEnabled(false);
+        try {
+            assistantWorker.execute(() -> {
+                String result;
+                try {
+                    List<PlaceCandidate> candidates = new NaverPlaceSearchClient()
+                            .search("부산 금정구 서동 피부과", id, secret);
+                    result = "NAVER: " + (usingSavedValue ? "저장된 키" : "입력한 키")
+                            + " 인증 성공 · 지역 검색 응답 " + candidates.size() + "건";
+                } catch (Exception e) {
+                    result = "NAVER: 인증/검색 실패 · " + safeApiError(e);
+                }
+                String finalResult = result;
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    idStatus.setText(finalResult);
+                    secretStatus.setText("키 값은 화면에 표시하지 않습니다.");
+                    button.setEnabled(true);
+                });
+            });
+        } catch (RejectedExecutionException e) {
+            idStatus.setText("NAVER: 연결 확인을 시작하지 못했습니다.");
+            button.setEnabled(true);
+        }
+    }
+
+    private String safeApiError(Exception error) {
+        String message = error == null ? "알 수 없는 오류" : error.getMessage();
+        if (message == null || message.trim().isEmpty()) return "네트워크 또는 서비스 응답을 확인하세요.";
+        return message.replace('\n', ' ').replace('\r', ' ');
     }
 
     private String verifyModuleContract() {

@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Uses Google's Gemini free tier for Korean intent, place ranking, and audio transcription. */
 public final class GeminiAssistantClient {
     private static final String ENDPOINT_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final String MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
     private static final String PRIMARY_MODEL = "gemini-3.8-flash";
     // A service outage on the preferred model should not strand a spoken request.
     // Gemini 3.6 Flash also accepts audio input and structured text output.
@@ -36,6 +37,22 @@ public final class GeminiAssistantClient {
 
     public GeminiAssistantClient(String apiKey) {
         this(apiKey, url -> (HttpURLConnection) url.openConnection(), Thread::sleep);
+    }
+
+    /** Checks whether Gemini accepts the key without generating content or consuming model tokens. */
+    public void checkConnection() throws IOException {
+        HttpURLConnection connection = connectionFactory.open(new URL(MODELS_ENDPOINT));
+        try {
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(15000);
+            connection.setRequestProperty("x-goog-api-key", apiKey);
+            connection.setRequestProperty("Accept", "application/json");
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) throw userFacingError(status);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     GeminiAssistantClient(String apiKey, ConnectionFactory connectionFactory, RetryWaiter retryWaiter) {
