@@ -539,7 +539,7 @@ def main() -> int:
     started_emulator = None
     if not devices:
         started_emulator = subprocess.Popen(
-            [str(EMULATOR), "-avd", AVD_NAME, "-no-window", "-no-audio", "-no-boot-anim"],
+            [str(EMULATOR), "-avd", AVD_NAME, "-wipe-data", "-no-window", "-no-audio", "-no-boot-anim"],
             cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
