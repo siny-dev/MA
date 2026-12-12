@@ -26,12 +26,11 @@ import static org.junit.Assume.assumeTrue;
 /** Exercises the real PackageInstaller callback into MA's launcher activity after replacement. */
 @RunWith(AndroidJUnit4.class)
 public final class AutoUpdateInstallIntegrationTest {
-    @Test public void packageInstallerCallbackKeepsOverlayAccessGateAndLegacyReceiver() throws Exception {
-        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(33, false));
-        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, false));
-        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(36, false));
-        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, true));
-        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(36, true));
+    @Test public void packageInstallerCallbackUsesReceiverRelayOnAndroid15Plus() throws Exception {
+        assertFalse(AutoUpdateModule.usesInstallResultReceiver(34));
+        assertTrue(AutoUpdateModule.usesInstallResultReceiver(35));
+        assertTrue(AutoUpdateModule.usesInstallResultReceiver(36));
+        assertTrue(AutoUpdateModule.usesInstallResultReceiver(37));
 
         Context context = ApplicationProvider.getApplicationContext();
         assertNotNull("Keep the receiver declared for PackageInstaller sessions created by older MA releases.",
@@ -44,9 +43,15 @@ public final class AutoUpdateInstallIntegrationTest {
             assertEquals(AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
                     creator.getPendingIntentCreatorBackgroundActivityStartMode());
         }
+        if (Build.VERSION.SDK_INT >= 35) {
+            ActivityOptions sender = AutoUpdateModule.installerCallbackSenderActivityOptions();
+            assertNotNull("The app-owned relay sender must opt in to BAL on Android 15+.", sender);
+            assertEquals(AutoUpdateModule.installerCallbackActivityStartMode(Build.VERSION.SDK_INT),
+                    sender.getPendingIntentBackgroundActivityStartMode());
+        }
     }
 
-    @Test public void relaunchUsesAndroidOverlayAccessAsTheDocumentedBackgroundLaunchException() {
+    @Test public void relaunchDoesNotRequestOverlayPermission() {
         Context context = ApplicationProvider.getApplicationContext();
         try {
             android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(
@@ -56,8 +61,7 @@ public final class AutoUpdateInstallIntegrationTest {
             for (String permission : info.requestedPermissions) {
                 declared |= Manifest.permission.SYSTEM_ALERT_WINDOW.equals(permission);
             }
-            assertTrue("Android 14+ blocks an unattended background relaunch without the user's one-time overlay access.",
-                    Build.VERSION.SDK_INT < 34 || declared);
+            assertFalse("MA must not ask for overlay access to relaunch after an update.", declared);
         } catch (PackageManager.NameNotFoundException missing) {
             throw new AssertionError("Installed MA package metadata is unavailable", missing);
         }
@@ -85,9 +89,6 @@ public final class AutoUpdateInstallIntegrationTest {
         assertFalse("The update path must refer to a staged package.", stagedPath.isEmpty());
 
         assertTrue("The staged candidate file is missing.", new java.io.File(stagedPath).isFile());
-        assertEquals("The one-time relaunch permission gate must match Android 14+ background-start rules.",
-                Build.VERSION.SDK_INT >= 34,
-                AutoUpdateModule.needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT, false));
         assertTrue("Instrumentation must leave PackageInstaller commit to the launcher flow.",
                 settings.pendingUpdateInstallSessionId() < 0);
         assertEquals("The pending version changed before launching MA.",

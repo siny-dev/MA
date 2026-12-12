@@ -320,10 +320,6 @@ public final class AutoUpdateModule {
 
     private Result installPendingLocked(Activity activity){
         String path=settings.pendingUpdatePath();
-        if(!path.isEmpty()&&needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT, hasInstallerCallbackOverlayAccess(context)))
-            return new Result("needs-relaunch-access",
-                    "Android needs one-time permission to reopen MA after an automatic update.",
-                    settings.pendingUpdateVersionCode());
         if(path.isEmpty())return new Result("no-update","적용할 업데이트가 없습니다.",0L);
         try{
             File apk=new File(path).getCanonicalFile();
@@ -346,18 +342,35 @@ public final class AutoUpdateModule {
                     try(FileInputStream input=new FileInputStream(apk);OutputStream output=session.openWrite("mobile-update.apk",0,apk.length())){
                         byte[] buffer=new byte[64*1024];int n;while((n=input.read(buffer))!=-1)output.write(buffer,0,n);session.fsync(output);
                     }
-                    // Send PackageInstaller's completion directly to MA's real launcher
-                    // Activity. The older relay cleared the existing task and then tried a
-                    // second background launch from a receiver; Android can accept that send
-                    // while still leaving MA closed. Keep the launcher's existing task intact.
-                    Intent callbackIntent=new Intent(context,MainActivity.class)
-                            .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;
                     if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                    ActivityOptions callbackOptions=installerCallbackActivityOptions();
-                    PendingIntent callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
-                            callbackOptions==null?null:callbackOptions.toBundle());
+                    PendingIntent callback;
+                    if (usesInstallResultReceiver(Build.VERSION.SDK_INT)) {
+                        // Android 15+ blocks PackageInstaller's direct system-to-Activity
+                        // callback unless the system sender opts in. Relay through MA's
+                        // receiver, which sends the launcher PendingIntent with explicit BAL
+                        // sender privileges after PackageManager has replaced the package.
+                        Intent launchIntent=new Intent(context,MainActivity.class)
+                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        ActivityOptions launchOptions=installerCallbackActivityOptions();
+                        PendingIntent launchRequest=PendingIntent.getActivity(context,sessionId,launchIntent,flags,
+                                launchOptions==null?null:launchOptions.toBundle());
+                        Intent resultIntent=new Intent(context,UpdateInstallResultReceiver.class)
+                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
+                                .putExtra(UpdateInstallResultReceiver.EXTRA_LAUNCH_REQUEST,launchRequest);
+                        callback=PendingIntent.getBroadcast(context,sessionId,resultIntent,flags);
+                    } else {
+                        Intent callbackIntent=new Intent(context,MainActivity.class)
+                                .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
+                                .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
+                        ActivityOptions callbackOptions=installerCallbackActivityOptions();
+                        callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
+                                callbackOptions==null?null:callbackOptions.toBundle());
+                    }
                     // PackageInstaller refuses commit while any write stream remains open.
                     session.commit(callback.getIntentSender());
                 }
@@ -379,13 +392,7 @@ public final class AutoUpdateModule {
         }
     }
 
-    /**
-     * Android receives PackageInstaller's completion PendingIntent after replacing MA.
-     * The creator opt-in alone does not authorize a launch on current Android versions,
-     * because PackageInstaller does not opt in as the PendingIntent sender. Gate the
-     * install until the user grants Android's documented overlay-based background-launch
-     * exception; MA does not draw overlays.
-     */
+    /** Creator-side opt-in required when PackageInstaller invokes MA's completion callback. */
     static ActivityOptions installerCallbackActivityOptions() {
         // Creator-side BAL delegation is required for apps targeting Android 14+.
         if (Build.VERSION.SDK_INT < 34) return null;
@@ -405,17 +412,8 @@ public final class AutoUpdateModule {
         return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED;
     }
 
-    static boolean needsInstallerCallbackOverlayAccess(int sdkInt, boolean overlayAccessGranted) {
-        return sdkInt >= 34 && !overlayAccessGranted;
-    }
-
-    public static boolean hasInstallerCallbackOverlayAccess(Context context) {
-        return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context);
-    }
-
-    public static Intent createInstallerCallbackOverlaySettingsIntent(Context context) {
-        return new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                .setData(Uri.parse("package:" + context.getPackageName()));
+    static boolean usesInstallResultReceiver(int sdkInt) {
+        return sdkInt >= 35;
     }
 
     /** Sender-side BAL opt-in retained for PackageInstaller callbacks created by older MA releases. */

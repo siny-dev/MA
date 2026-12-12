@@ -1,3 +1,9 @@
+## 1.0.095 — 자동 업데이트 후 재실행 경로 수정
+
+- Android 15 이상에서 PackageInstaller 완료 콜백을 앱 소유 receiver로 전달하고, receiver가 MA 시작 PendingIntent를 명시적인 background-launch 허용 옵션과 함께 실행하도록 변경.
+- 재실행을 위해 `SYSTEM_ALERT_WINDOW` 권한을 요구하고 설정 화면을 띄우던 경로를 제거.
+- 배포 전 격리된 Android 에뮬레이터에서 실제 PackageInstaller 교체 후 재실행까지 확인하도록 릴리스 게이트를 사용.
+
 ## 1.0.094 — NAVER 401 원인 구분
 
 - NAVER API HUB가 HTTP 401과 함께 반환하는 인증 응답을 읽어, 요청에서 인증 헤더가 누락된 경우와 키 쌍 또는 앱 권한이 거부된 경우를 구분한다. 원문 오류 본문이나 API 키는 화면에 표시하지 않는다.
