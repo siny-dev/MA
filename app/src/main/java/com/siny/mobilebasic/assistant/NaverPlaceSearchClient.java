@@ -127,13 +127,16 @@ public final class NaverPlaceSearchClient {
         String authText = authenticationText(responseBody);
         if (authText.contains("missing") || authText.contains("not provided")
                 || authText.contains("not present")) {
-            return "NAVER API HUB가 인증 정보 누락으로 거부했습니다 (HTTP 401). "
-                    + "MA에 Client ID와 Client Secret이 함께 저장됐는지, 요청에 두 헤더가 실리는지 확인해야 합니다.";
+            return "NAVER API HUB가 이 요청의 인증 정보를 받지 못했습니다 (HTTP 401). "
+                    + "MA에는 ID와 Secret이 저장되어 요청했지만, NAVER API HUB의 ‘검색 > 지역’ 권한이 켜진 "
+                    + "같은 애플리케이션에서 발급한 인증 정보인지 확인해야 합니다. "
+                    + "AI·NAVER/CLOVA Voice 앱의 인증 정보는 지역 검색용이 아닙니다.";
         }
         if (authText.contains("invalid") || authText.contains("authentication failed")
                 || authText.contains("unauthorized")) {
             return "NAVER API HUB가 인증을 거부했습니다 (HTTP 401). "
-                    + "같은 애플리케이션의 Client ID·Secret 쌍인지, 해당 애플리케이션에 지역 검색 API가 선택됐는지 확인해야 합니다.";
+                    + "NAVER API HUB의 ‘검색 > 지역’ 권한이 켜진 같은 애플리케이션에서 발급한 Client ID·Secret인지 확인해야 합니다. "
+                    + "AI·NAVER/CLOVA Voice 앱의 인증 정보는 지역 검색용이 아닙니다.";
         }
         return formatHttpFailure(status);
     }

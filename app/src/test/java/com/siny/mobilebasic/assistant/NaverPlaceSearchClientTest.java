@@ -164,10 +164,11 @@ public final class NaverPlaceSearchClientTest {
         String missingMessage = NaverPlaceSearchClient.formatHttpFailure(401, missing);
         String invalidMessage = NaverPlaceSearchClient.formatHttpFailure(401, invalid);
 
-        assertTrue(missingMessage.contains("인증 정보 누락"));
-        assertTrue(missingMessage.contains("두 헤더"));
-        assertTrue(invalidMessage.contains("같은 애플리케이션"));
-        assertTrue(invalidMessage.contains("지역 검색 API"));
+        assertTrue(missingMessage.contains("이 요청의 인증 정보를 받지 못했습니다"));
+        assertTrue(missingMessage.contains("NAVER API HUB의 ‘검색 > 지역’ 권한"));
+        assertTrue(missingMessage.contains("CLOVA Voice"));
+        assertTrue(invalidMessage.contains("NAVER API HUB의 ‘검색 > 지역’ 권한"));
+        assertTrue(invalidMessage.contains("CLOVA Voice"));
     }
 
     @Test public void doesNotEchoUntrustedAuthenticationErrorBody() {

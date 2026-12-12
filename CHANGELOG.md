@@ -1,3 +1,9 @@
+## 1.0.096 — NAVER 401 앱 인증 출처 구분
+
+- 실제 기기 검색에서 NAVER API HUB가 `Authentication information are missing`를 반환한 상황을 확인했다. MA에는 ID·Secret이 저장되어 요청까지 진행되므로, 오류 안내가 앱 저장/헤더 설정을 반복 확인시키지 않고 NAVER API HUB 지역 검색 권한이 켜진 동일 애플리케이션의 인증 정보인지 안내하도록 수정했다.
+- AI·NAVER/CLOVA Voice 인증 정보와 NAVER API HUB 지역 검색 인증 정보를 구분해 안내한다. API 키나 서버 오류 원문은 화면에 표시하지 않는다.
+- 누락 인증 응답의 안내 문구와 비밀값 비노출 회귀 테스트를 추가했다.
+
 ## 1.0.095 — 자동 업데이트 후 재실행 경로 수정
 
 - Android 15 이상에서 PackageInstaller 완료 콜백을 앱 소유 receiver로 전달하고, receiver가 MA 시작 PendingIntent를 명시적인 background-launch 허용 옵션과 함께 실행하도록 변경.
