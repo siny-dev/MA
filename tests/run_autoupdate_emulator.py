@@ -254,20 +254,17 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("Android did not launch the installed MA app after staging its update:\n"
                            + launch_diagnostics)
 
-    # Exercise completion while MA is backgrounded, like a user leaving during its update.
+    # Keep MA in the foreground while its launch-time update completes. The user
+    # opens MA to use it and expects the updated app to be visible again without
+    # another tap. Forcing HOME here changes Android's app-switch state and tests
+    # a different policy case than the requested in-app update/relaunch flow.
     time.sleep(0.25)
-    run(adb_command("shell", "input", "keyevent", "KEYCODE_HOME"))
-    home_deadline = time.monotonic() + 10
-    while time.monotonic() < home_deadline:
-        foreground = subprocess.run(
-            adb_command("shell", "dumpsys", "activity", "activities"), check=False,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
-        ).stdout
-        if not re.search(r"(?:topResumedActivity|mResumedActivity).*?" + re.escape(PACKAGE), foreground):
-            break
-        time.sleep(0.25)
-    else:
-        raise RuntimeError("The AVD did not leave MA in the background before PackageInstaller completion.")
+    foreground = subprocess.run(
+        adb_command("shell", "dumpsys", "activity", "activities"), check=False,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12,
+    ).stdout
+    if not re.search(r"(?:topResumedActivity|mResumedActivity).*?" + re.escape(PACKAGE), foreground):
+        raise RuntimeError("MA left the foreground before its automatic update completed.")
 
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
