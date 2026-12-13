@@ -4,7 +4,14 @@
   "app_id": "ma-3c44c3e1b8",
   "package_name": "com.siny.apps.ma_3c44c3e1b8",
   "emergency_patch": {
-    "enabled": false,
-    "mandatory": false
+    "enabled": true,
+    "mandatory": true,
+    "version": "1.0.100",
+    "version_code": 1714,
+    "apk_url": "https://github.com/siny-dev/auto-update/releases/download/candidate-ma-3c44c3e1b8-v1.0.100-1714/MA-1.0.100-1714.apk",
+    "sha256": "25360819d68f656bf568b5901a29e3761f0e7f9cbae3e8770c8931a6e728889f",
+    "release_tag": "candidate-ma-3c44c3e1b8-v1.0.100-1714",
+    "message": "Restore MA 1.0.100 on existing installations through the mandatory recovery feed",
+    "source_version_code": 1678
   }
 }
