@@ -1807,19 +1807,19 @@ public class MainActivity extends Activity {
 
         Button geminiKeyStatus = credentialStatusButton("제미나이 API 키", settings.geminiApiKey());
         EditText geminiKey = credentialInput();
-        geminiKeyStatus.setOnClickListener(v -> toggleCredentialInput(geminiKey));
         form.addView(geminiKeyStatus, actionParams());
         form.addView(geminiKey);
 
         Button naverIdStatus = credentialStatusButton("네이버 API 키", settings.naverApiKeyId());
         EditText naverId = credentialInput();
-        naverIdStatus.setOnClickListener(v -> toggleCredentialInput(naverId));
         form.addView(naverIdStatus, actionParams());
         form.addView(naverId);
 
         Button naverSecretStatus = credentialStatusButton("네이버 PW 키", settings.naverApiKey());
         EditText naverSecret = credentialInput();
-        naverSecretStatus.setOnClickListener(v -> toggleCredentialInput(naverSecret));
+        geminiKeyStatus.setOnClickListener(v -> toggleCredentialInput(geminiKey, naverId, naverSecret));
+        naverIdStatus.setOnClickListener(v -> toggleCredentialInput(naverId, geminiKey, naverSecret));
+        naverSecretStatus.setOnClickListener(v -> toggleCredentialInput(naverSecret, geminiKey, naverId));
         form.addView(naverSecretStatus, actionParams());
         form.addView(naverSecret);
 
@@ -1923,9 +1923,18 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private void toggleCredentialInput(EditText input) {
+    private void toggleCredentialInput(EditText input, EditText... otherInputs) {
+        InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        for (EditText other : otherInputs) {
+            if (other.getVisibility() == View.VISIBLE) {
+                if (keyboard != null && other.hasFocus()) {
+                    keyboard.hideSoftInputFromWindow(other.getWindowToken(), 0);
+                }
+                other.setVisibility(View.GONE);
+                other.clearFocus();
+            }
+        }
         if (input.getVisibility() == View.VISIBLE) {
-            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
             input.setVisibility(View.GONE);
             input.clearFocus();
@@ -1934,8 +1943,8 @@ public class MainActivity extends Activity {
         input.setVisibility(View.VISIBLE);
         input.requestFocus();
         input.post(() -> {
-            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            InputMethodManager inputKeyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (inputKeyboard != null) inputKeyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         });
     }
 
