@@ -388,12 +388,18 @@ def _extract_archive(project: Path, source_ref: str, destination: Path) -> None:
 
 
 def _stable_version(mapping: dict[str, Any], app_id: str, package_name: str) -> tuple[dict[str, Any], int]:
-    _, _, _, url = update_target(mapping, app_id)
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    owner, repository, path, _ = update_target(mapping, app_id)
+    api_url = (f"https://api.github.com/repos/{owner}/{repository}/contents/"
+               f"{urllib.parse.quote(path, safe='/')}?ref=main")
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            raw = response.read(256 * 1024 + 1)
-    except (urllib.error.URLError, TimeoutError) as exc:
+        result = _api("GET", api_url, _github_token())
+        encoded = result.get("content") if isinstance(result, dict) else None
+        if not isinstance(result, dict) or result.get("encoding") != "base64" or not isinstance(encoded, str):
+            raise ReleaseError("AutoUpdate stable feed is missing from the fixed repository.")
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
+    except (ReleaseError, ValueError) as exc:
+        if isinstance(exc, ReleaseError) and "stable feed" in str(exc).lower():
+            raise
         raise ReleaseError("AutoUpdate stable feed could not be read from the fixed repository.") from exc
     if len(raw) > 256 * 1024:
         raise ReleaseError("AutoUpdate stable feed is too large.")
