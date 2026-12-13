@@ -1,3 +1,9 @@
+## 1.0.099 — API 키 등록 상태만 표시
+
+- 설정 화면에서 Gemini, NAVER Client ID, NAVER Client Secret의 저장 여부와 끝 4자리를 바로 표시한다.
+- Gemini/NAVER 연결 확인 버튼을 제거해 키 상태 확인과 실제 API 연결 시험을 분리했다. 저장된 키를 다시 입력하지 않아도 등록 상태를 확인할 수 있다.
+- Stable AutoUpdate 코드 1609와 롤백 설치 코드 1610–1642보다 높은 versionCode 1643으로 올렸다.
+
 ## 1.0.098 — API 설정 저장 확인
 
 - 설정 화면에서 Gemini, NAVER Client ID, NAVER Client Secret의 저장 상태와 마지막 4자리를 확인할 수 있게 했다. 전체 키는 계속 가린다.

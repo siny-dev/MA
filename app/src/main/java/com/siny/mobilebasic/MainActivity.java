@@ -1784,13 +1784,6 @@ public class MainActivity extends Activity {
         form.addView(geminiKey);
         TextView geminiKeyStatus = credentialStatus("Gemini", settings.geminiApiKey());
         form.addView(geminiKeyStatus);
-        Button checkGeminiKey = actionButton("Gemini 키 연결 확인");
-        checkGeminiKey.setOnClickListener(v -> {
-            String typed = geminiKey.getText().toString().trim();
-            String key = typed.isEmpty() ? settings.geminiApiKey() : typed;
-            checkGeminiCredential(key, typed.isEmpty(), geminiKeyStatus, checkGeminiKey);
-        });
-        form.addView(checkGeminiKey, actionParams());
         Button getGeminiKey = actionButton("Gemini 무료 API 키 받기");
         getGeminiKey.setOnClickListener(v -> {
             try {
@@ -1819,16 +1812,6 @@ public class MainActivity extends Activity {
         form.addView(naverSecret);
         TextView naverSecretStatus = credentialStatus("NAVER Client Secret", settings.naverApiKey());
         form.addView(naverSecretStatus);
-        Button checkNaverKey = actionButton("NAVER 장소 검색 키 확인");
-        checkNaverKey.setOnClickListener(v -> {
-            String typedId = naverId.getText().toString().trim();
-            String typedSecret = naverSecret.getText().toString().trim();
-            String id = typedId.isEmpty() ? settings.naverApiKeyId() : typedId;
-            String secret = typedSecret.isEmpty() ? settings.naverApiKey() : typedSecret;
-            checkNaverCredential(id, secret, typedId.isEmpty() && typedSecret.isEmpty(),
-                    naverIdStatus, naverSecretStatus, checkNaverKey);
-        });
-        form.addView(checkNaverKey, actionParams());
         TextView backupHelp = new TextView(this);
         backupHelp.setText("저장 버튼을 누르면 MA 전용 설정 파일에 자동 저장됩니다. 파일명은 자동으로 정해지며 다른 백업 파일도 불러올 수 있습니다.");
         backupHelp.setTextSize(13);
@@ -2001,10 +1984,10 @@ public class MainActivity extends Activity {
     }
 
     private String maskedCredentialStatus(String label, String value) {
-        if (value == null || value.trim().isEmpty()) return label + ": 저장 안 됨";
+        if (value == null || value.trim().isEmpty()) return label + ": 아직 등록되지 않았습니다.";
         String trimmed = value.trim();
         String suffix = trimmed.substring(Math.max(0, trimmed.length() - 4));
-        return label + ": 저장됨 · 끝 4자리 ••••" + suffix;
+        return label + ": 등록되었습니다 · 끝 4자리 ••••" + suffix;
     }
 
     private void checkGeminiCredential(String key, boolean usingSavedValue, TextView status, Button button) {
