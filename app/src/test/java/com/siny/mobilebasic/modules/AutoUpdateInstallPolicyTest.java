@@ -31,6 +31,13 @@ public final class AutoUpdateInstallPolicyTest {
                 AutoUpdateModule.userActionRequirement(35));
     }
 
+    @Test public void overlayAccessIsRequiredOnlyForAndroid14PlusBackgroundRelaunch() {
+        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(33, false));
+        assertFalse(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, true));
+        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(34, false));
+        assertTrue(AutoUpdateModule.needsInstallerCallbackOverlayAccess(35, false));
+    }
+
     @Test public void relaunchWaitsUntilPackageManagerShowsTheUpdatedVersion() {
         assertFalse(UpdateStatusActivity.shouldRelaunchAfterVerifiedInstall(
                 PackageInstaller.STATUS_SUCCESS, 69L, 70L));

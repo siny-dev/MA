@@ -134,6 +134,9 @@ public class MainActivity extends Activity {
     private File clovaAudioFile;
     private volatile long clovaVoiceRetryAfterMillis;
     private boolean installPermissionSettingsOpened;
+    private boolean overlayPermissionSettingsOpened;
+    private boolean overlayPermissionPromptDismissed;
+    private boolean overlayPermissionDialogShowing;
     private int handledUpdateInstallSessionId = -1;
     private int handledUpdateInstallStatus = -1;
     private volatile String destinationRequest = "";
@@ -193,6 +196,21 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         handleUpdateInstallResult(getIntent());
+        if (overlayPermissionSettingsOpened) {
+            overlayPermissionSettingsOpened = false;
+            if (AutoUpdateModule.hasInstallerCallbackOverlayAccess(this)) {
+                overlayPermissionPromptDismissed = false;
+                if (settings != null && !settings.pendingUpdatePath().isEmpty()) applyUpdate();
+            } else {
+                overlayPermissionPromptDismissed = true;
+                showUpdate("Android 설정에서 ‘다른 앱 위에 표시’를 허용해야 업데이트 뒤 MA가 자동으로 다시 열립니다.");
+            }
+        }
+        if (moduleFailure.isEmpty()
+                && AutoUpdateModule.needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT,
+                AutoUpdateModule.hasInstallerCallbackOverlayAccess(this))) {
+            requestInstallerCallbackOverlayAccess();
+        }
         syncMandatoryUpdateGate();
         if (moduleFailure.isEmpty()) {
             handler.removeCallbacks(syncTick);
@@ -617,6 +635,10 @@ public class MainActivity extends Activity {
 
     private void applyUpdate() {
         AutoUpdateModule.Result result = autoupdate.installPending(this);
+        if ("needs-relaunch-access".equals(result.status)) {
+            requestInstallerCallbackOverlayAccess();
+            return;
+        }
         if (isDebugBuild()) android.util.Log.i("AutoUpdateDiag", "installPending result=" + result.status
                 + " · versionCode=" + result.versionCode + " · pendingPathPresent="
                 + !settings.pendingUpdatePath().isEmpty());
@@ -625,6 +647,38 @@ public class MainActivity extends Activity {
                 : "AutoUpdate · " + result.message);
         if ("needs-permission".equals(result.status)) openInstallPermissionSettings();
         syncMandatoryUpdateGate();
+    }
+
+    private void requestInstallerCallbackOverlayAccess() {
+        String explanation = "Android가 업데이트 뒤 앱을 자동으로 다시 여는 것을 막고 있어요."
+                + " MA는 화면 위에 창을 띄우지 않습니다. 업데이트 후 MA를 다시 열기 위한"
+                + " Android 권한만 한 번 허용해 주세요.";
+        showUpdate("업데이트 후 MA가 자동으로 다시 열리도록 Android 권한을 한 번 허용해 주세요.");
+        if (overlayPermissionDialogShowing || overlayPermissionPromptDismissed) return;
+        overlayPermissionDialogShowing = true;
+        new AlertDialog.Builder(this)
+                .setTitle("업데이트 후 자동 재실행")
+                .setMessage(explanation)
+                .setPositiveButton("허용 설정", (dialog, which) -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionSettingsOpened = true;
+                    try {
+                        startActivity(AutoUpdateModule.createInstallerCallbackOverlaySettingsIntent(this));
+                    } catch (RuntimeException failure) {
+                        overlayPermissionSettingsOpened = false;
+                        overlayPermissionPromptDismissed = true;
+                        showUpdate("Android의 ‘다른 앱 위에 표시’ 설정을 열지 못했습니다.");
+                    }
+                })
+                .setNegativeButton("나중에", (dialog, which) -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionPromptDismissed = true;
+                })
+                .setOnCancelListener(dialog -> {
+                    overlayPermissionDialogShowing = false;
+                    overlayPermissionPromptDismissed = true;
+                })
+                .show();
     }
 
     private void openInstallPermissionSettings() {

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.provider.Settings;
 
 import com.siny.mobilebasic.AppIdentity;
+import com.siny.mobilebasic.MainActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -319,6 +320,11 @@ public final class AutoUpdateModule {
 
     private Result installPendingLocked(Activity activity){
         String path=settings.pendingUpdatePath();
+        if(!path.isEmpty()&&needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT,
+                hasInstallerCallbackOverlayAccess(context)))
+            return new Result("needs-relaunch-access",
+                    "Android 권한을 한 번 허용해야 업데이트 후 MA가 자동으로 다시 열립니다.",
+                    settings.pendingUpdateVersionCode());
         if(path.isEmpty())return new Result("no-update","적용할 업데이트가 없습니다.",0L);
         try{
             File apk=new File(path).getCanonicalFile();
@@ -343,20 +349,17 @@ public final class AutoUpdateModule {
                     }
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;
                     if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                    // Let PackageInstaller deliver its system-sent completion PendingIntent
-                    // directly to this foreground callback Activity. A receiver relay attempts
-                    // a second background activity launch and Android 16 blocks that launch
-                    // even when both PendingIntent BAL opt-ins are present.
-                    Intent callbackIntent=new Intent(context,UpdateStatusActivity.class)
+                    // Keep MA's real launcher task and deliver the completion to it directly.
+                    // Android 14+ requires the one-time overlay-based background-start grant;
+                    // installPendingLocked gates this commit until the user has granted it.
+                    Intent callbackIntent=new Intent(context,MainActivity.class)
                             .setAction(UpdateStatusActivity.ACTION_INSTALL_RESULT)
-                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                            .putExtra(PackageInstaller.EXTRA_SESSION_ID,sessionId);
                     ActivityOptions callbackOptions=installerCallbackActivityOptions();
                     PendingIntent callback=PendingIntent.getActivity(context,sessionId,callbackIntent,flags,
                             callbackOptions==null?null:callbackOptions.toBundle());
                     android.util.Log.i("AutoUpdateInstall",
-                            "Committing PackageInstaller session with direct UpdateStatusActivity callback");
+                            "Committing PackageInstaller session with granted direct MainActivity callback");
                     // PackageInstaller refuses commit while any write stream remains open.
                     session.commit(callback.getIntentSender());
                 }
@@ -396,6 +399,19 @@ public final class AutoUpdateModule {
         }
         if (sdkInt >= 34) return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
         return ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED;
+    }
+
+    public static boolean needsInstallerCallbackOverlayAccess(int sdkInt, boolean overlayAccessGranted) {
+        return sdkInt >= 34 && !overlayAccessGranted;
+    }
+
+    public static boolean hasInstallerCallbackOverlayAccess(Context context) {
+        return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context);
+    }
+
+    public static Intent createInstallerCallbackOverlaySettingsIntent(Context context) {
+        return new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                .setData(Uri.parse("package:" + context.getPackageName()));
     }
 
     /** Sender-side BAL opt-in retained for PackageInstaller callbacks created by older MA releases. */

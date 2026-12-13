@@ -529,3 +529,8 @@
 - Reproduced the legacy 1.0.042 behavior on the AVD: its downloaded 1.0.050 APK had the expected SHA-256, but the installed 1.0.042 binary still reported an integrity error. The 1.0.042 manifest lacks the update-without-user-action permission, so this source fix cannot be injected into that already-installed binary.
 - Revalidated unit tests and the current-source AVD update flow. The AVD runner now labels its historical version metadata as a current-source test build, not as the archived 1.0.040 APK.
 - Rechecked the live GitHub AutoUpdate feed read-only: MA 1.0.050/versionCode 1039 and all three rollback APKs match their SHA-256, signer, package, and version metadata.
+## 1.0.101 — 업데이트 직후 MA 재실행 권한 복구
+
+- LDPlayer Android 14 로그에서 PackageInstaller가 완료 콜백으로 MA 화면을 직접 열 때 `balAllowedByPiSender=false`로 차단되는 원인을 확인했다. 1.0.100은 설치는 적용했지만 MA를 다시 열지 못했다.
+- 기존 재실행 경로를 복구해 PackageInstaller 완료를 MA의 실제 시작 화면으로 전달하고 기존 앱 작업(task)을 유지한다. Android 14 이상은 MA 첫 실행 때 ‘다른 앱 위에 표시’ 권한을 한 번 허용해야 한다. 이 권한은 MA가 화면 위에 창을 띄우는 용도가 아니라 Android가 PackageInstaller 완료 후 MA를 다시 열도록 허용하는 데 쓴다. LDPlayer의 현재 설치본에는 아직 허용되지 않았다.
+- versionCode 1715는 활성 긴급 패치 설치 코드 1714보다 높다. 로컬 `testDebugUnitTest` 전체 153개 테스트가 통과했다. LDPlayer에서 권한 허용 후 다음 온라인 업데이트의 자동 재실행까지 확인해야 검증 완료다.
