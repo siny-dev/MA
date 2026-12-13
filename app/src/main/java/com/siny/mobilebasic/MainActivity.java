@@ -1823,7 +1823,7 @@ public class MainActivity extends Activity {
         form.addView(naverSecretStatus, actionParams());
         form.addView(naverSecret);
 
-        Button moreSettings = actionButton("추가 설정");
+        Button moreSettings = actionButton("더보기");
         form.addView(moreSettings, actionParams());
         LinearLayout advancedSettings = new LinearLayout(this);
         advancedSettings.setOrientation(LinearLayout.VERTICAL);
@@ -1831,7 +1831,7 @@ public class MainActivity extends Activity {
         moreSettings.setOnClickListener(v -> {
             boolean show = advancedSettings.getVisibility() != View.VISIBLE;
             advancedSettings.setVisibility(show ? View.VISIBLE : View.GONE);
-            moreSettings.setText(show ? "추가 설정 닫기" : "추가 설정");
+            moreSettings.setText(show ? "접기" : "더보기");
         });
 
         Button importSavedApiSettings = actionButton("저장된 설정 불러오기");
@@ -1857,25 +1857,25 @@ public class MainActivity extends Activity {
         EditText update = field("AutoUpdate 주소", settings.updateManifestUrl(),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         advancedSettings.addView(update);
-        form.addView(advancedSettings);
-
         TextView versionInfo = statusText();
         versionInfo.setText("현재 버전 " + installedVersionText());
-        form.addView(versionInfo);
+        advancedSettings.addView(versionInfo);
         settingsUpdateStatus = statusText();
         settingsUpdateStatus.setText("업데이트 상태");
-        form.addView(settingsUpdateStatus);
+        advancedSettings.addView(settingsUpdateStatus);
         Button checkUpdate = actionButton("최신 버전 확인");
         checkUpdate.setOnClickListener(v -> runUpdateCheck(true));
-        form.addView(checkUpdate, actionParams());
+        advancedSettings.addView(checkUpdate, actionParams());
         Button rollback = actionButton("버전 롤백");
         rollback.setOnClickListener(v -> showRollbackVersions());
-        form.addView(rollback, actionParams());
+        advancedSettings.addView(rollback, actionParams());
         settingsSyncStatus = statusText();
         settingsSyncStatus.setText("동기화 상태");
-        form.addView(settingsSyncStatus);
+        advancedSettings.addView(settingsSyncStatus);
         showLocalSyncState();
         showUpdate("현재 " + installedVersionText());
+
+        form.addView(advancedSettings);
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
