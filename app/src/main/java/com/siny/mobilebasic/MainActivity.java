@@ -19,6 +19,7 @@ import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -1804,78 +1805,65 @@ public class MainActivity extends Activity {
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(8), dp(18), dp(4));
 
-        TextView explanation = new TextView(this);
-        explanation.setText("MA \uc790\ub8cc\ub294 H255 \uc11c\ubc84\uac00 \uc544\ub2cc \ube44\uacf5\uac1c GitHub \uc800\uc7a5\uc18c\uc5d0 \uc800\uc7a5\ud569\ub2c8\ub2e4. \uc800\uc7a5\uc18c \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 GitHub \ud1a0\ud070\uc744 \uc800\uc7a5\ud558\uba74 \uc774\ud6c4 \uc790\ub3d9 \ub3d9\uae30\ud654\ud569\ub2c8\ub2e4.");
-        form.addView(explanation);
-
-        TextView assistantHeading = new TextView(this);
-        assistantHeading.setText("MA 음성 대화");
-        assistantHeading.setTextSize(18);
-        assistantHeading.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams assistantHeadingParams = new LinearLayout.LayoutParams(-1, -2);
-        assistantHeadingParams.topMargin = dp(18);
-        form.addView(assistantHeading, assistantHeadingParams);
-        EditText geminiKey = field("Gemini API key (무료 등급)", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        geminiKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        if (!settings.geminiApiKey().isEmpty()) geminiKey.setHint("저장된 키 유지 중 · 바꾸려면 새 키 입력");
+        Button geminiKeyStatus = credentialStatusButton("제미나이 API 키", settings.geminiApiKey());
+        EditText geminiKey = credentialInput();
+        geminiKeyStatus.setOnClickListener(v -> toggleCredentialInput(geminiKey));
+        form.addView(geminiKeyStatus, actionParams());
         form.addView(geminiKey);
-        TextView geminiKeyStatus = credentialStatus("제미나이 API 키", settings.geminiApiKey());
-        form.addView(geminiKeyStatus);
-        TextView geminiPrivacy = new TextView(this);
-        geminiPrivacy.setText("무료 등급에는 사용량 제한이 있고, 음성·질문이 Google 서비스 개선에 이용될 수 있습니다.");
-        geminiPrivacy.setTextSize(12);
-        geminiPrivacy.setTextColor(0xff52616a);
-        form.addView(geminiPrivacy);
-        EditText naverId = field("NAVER API HUB Client ID (장소 검색)", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        naverId.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        if (!settings.naverApiKeyId().isEmpty()) naverId.setHint("저장된 Client ID 유지 중 · 바꾸려면 새 값 입력");
+
+        Button naverIdStatus = credentialStatusButton("네이버 API 키", settings.naverApiKeyId());
+        EditText naverId = credentialInput();
+        naverIdStatus.setOnClickListener(v -> toggleCredentialInput(naverId));
+        form.addView(naverIdStatus, actionParams());
         form.addView(naverId);
-        TextView naverIdStatus = credentialStatus("네이버 API 키", settings.naverApiKeyId());
-        form.addView(naverIdStatus);
-        EditText naverSecret = field("NAVER API HUB Client Secret", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        naverSecret.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        if (!settings.naverApiKey().isEmpty()) naverSecret.setHint("저장된 Secret 유지 중 · 바꾸려면 새 값 입력");
+
+        Button naverSecretStatus = credentialStatusButton("네이버 PW 키", settings.naverApiKey());
+        EditText naverSecret = credentialInput();
+        naverSecretStatus.setOnClickListener(v -> toggleCredentialInput(naverSecret));
+        form.addView(naverSecretStatus, actionParams());
         form.addView(naverSecret);
-        TextView naverSecretStatus = credentialStatus("네이버 PW 키", settings.naverApiKey());
-        form.addView(naverSecretStatus);
-        TextView backupHelp = new TextView(this);
-        backupHelp.setText("저장 버튼을 누르면 MA 전용 설정 파일에 자동 저장됩니다. 파일명은 자동으로 정해지며 다른 백업 파일도 불러올 수 있습니다.");
-        backupHelp.setTextSize(13);
-        backupHelp.setTextColor(0xff52616a);
-        form.addView(backupHelp);
+
+        Button moreSettings = actionButton("추가 설정");
+        form.addView(moreSettings, actionParams());
+        LinearLayout advancedSettings = new LinearLayout(this);
+        advancedSettings.setOrientation(LinearLayout.VERTICAL);
+        advancedSettings.setVisibility(View.GONE);
+        moreSettings.setOnClickListener(v -> {
+            boolean show = advancedSettings.getVisibility() != View.VISIBLE;
+            advancedSettings.setVisibility(show ? View.VISIBLE : View.GONE);
+            moreSettings.setText(show ? "추가 설정 닫기" : "추가 설정");
+        });
+
         Button importSavedApiSettings = actionButton("저장된 설정 불러오기");
         importSavedApiSettings.setOnClickListener(v -> loadAutomaticSettings());
-        form.addView(importSavedApiSettings, actionParams());
+        advancedSettings.addView(importSavedApiSettings, actionParams());
         Button importApiSettings = actionButton("다른 설정 파일 가져오기");
         importApiSettings.setOnClickListener(v -> openApiSettingsBackup());
-        form.addView(importApiSettings, actionParams());
+        advancedSettings.addView(importApiSettings, actionParams());
         CheckBox clearAssistantKeys = new CheckBox(this);
-        clearAssistantKeys.setText("저장된 MA API 키 삭제");
-        form.addView(clearAssistantKeys);
+        clearAssistantKeys.setText("API 키 삭제");
+        advancedSettings.addView(clearAssistantKeys);
 
-        EditText repository = field("\ube44\uacf5\uac1c AutoSync \uc800\uc7a5\uc18c (owner/repo)", settings.repository(),
-                InputType.TYPE_CLASS_TEXT);
-        form.addView(repository);
-        EditText token = field("GitHub \uc800\uc7a5\uc18c \uc4f0\uae30 \ud1a0\ud070", "",
+        EditText repository = field("AutoSync 저장소", settings.repository(), InputType.TYPE_CLASS_TEXT);
+        advancedSettings.addView(repository);
+        EditText token = field("GitHub 토큰", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         token.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        if (!settings.githubToken().isEmpty()) token.setHint("저장된 토큰 유지 중 · 바꾸려면 새 토큰 입력");
-        form.addView(token);
+        if (!settings.githubToken().isEmpty()) token.setHint("새 토큰 입력");
+        advancedSettings.addView(token);
         CheckBox clearToken = new CheckBox(this);
-        clearToken.setText("\uc800\uc7a5\ub41c GitHub \uc778\uc99d \uc0ad\uc81c");
-        form.addView(clearToken);
-        EditText update = field("\uc571\ubcc4 AutoUpdate manifest URL (HTTPS)", settings.updateManifestUrl(),
+        clearToken.setText("GitHub 토큰 삭제");
+        advancedSettings.addView(clearToken);
+        EditText update = field("AutoUpdate 주소", settings.updateManifestUrl(),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        form.addView(update);
+        advancedSettings.addView(update);
+        form.addView(advancedSettings);
 
         TextView versionInfo = statusText();
         versionInfo.setText("현재 버전 " + installedVersionText());
         form.addView(versionInfo);
         settingsUpdateStatus = statusText();
-        settingsUpdateStatus.setText("AutoUpdate 상태");
+        settingsUpdateStatus.setText("업데이트 상태");
         form.addView(settingsUpdateStatus);
         Button checkUpdate = actionButton("최신 버전 확인");
         checkUpdate.setOnClickListener(v -> runUpdateCheck(true));
@@ -1884,7 +1872,7 @@ public class MainActivity extends Activity {
         rollback.setOnClickListener(v -> showRollbackVersions());
         form.addView(rollback, actionParams());
         settingsSyncStatus = statusText();
-        settingsSyncStatus.setText("자동 동기화 상태");
+        settingsSyncStatus.setText("동기화 상태");
         form.addView(settingsSyncStatus);
         showLocalSyncState();
         showUpdate("현재 " + installedVersionText());
@@ -1906,18 +1894,49 @@ public class MainActivity extends Activity {
                 }
                 settings.saveAssistant(nextGemini, nextNaverId, nextNaverSecret);
                 settings.save(repository.getText().toString(), nextToken, update.getText().toString());
-                File automaticBackup = AppSettingsBackup.saveAutomatically(
+                AppSettingsBackup.saveAutomatically(
                         getNoBackupFilesDir(), AppIdentity.APP_ID, settings.exportableSettings());
                 MobileJobs.schedule(this);
                 showLocalSyncState();
                 runSync();
                 runUpdateCheck();
-                Toast.makeText(this, "설정과 " + automaticBackup.getName() + "을 자동 저장했습니다.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "설정 저장 완료", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
-                Toast.makeText(this, "설정 저장에 실패했습니다. 입력값과 저장 공간을 확인하세요.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "설정 저장 실패", Toast.LENGTH_SHORT).show();
             }
-        }).setNegativeButton("\ucde8\uc18c", null).create();
+        }).setNegativeButton("취소", null).create();
         settingsDialog.show();
+    }
+
+    private EditText credentialInput() {
+        EditText input = field("새 키 입력", "",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        input.setVisibility(View.GONE);
+        return input;
+    }
+
+    private Button credentialStatusButton(String label, String value) {
+        boolean saved = value != null && !value.trim().isEmpty();
+        Button button = actionButton(label + (saved ? " 입력완료" : " 입력"));
+        button.setAllCaps(false);
+        return button;
+    }
+
+    private void toggleCredentialInput(EditText input) {
+        if (input.getVisibility() == View.VISIBLE) {
+            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            input.setVisibility(View.GONE);
+            input.clearFocus();
+            return;
+        }
+        input.setVisibility(View.VISIBLE);
+        input.requestFocus();
+        input.post(() -> {
+            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     private void openApiSettingsBackup() {
@@ -2001,16 +2020,6 @@ public class MainActivity extends Activity {
         input.setText(value);
         input.setInputType(inputType);
         return input;
-    }
-
-    private TextView credentialStatus(String label, String value) {
-        TextView status = new TextView(this);
-        status.setTextSize(13);
-        boolean saved = value != null && !value.trim().isEmpty();
-        status.setTextColor(saved ? 0xff087f73 : 0xff52616a);
-        status.setPadding(dp(4), dp(0), dp(4), dp(2));
-        status.setText(label + (saved ? " 입력완료" : " 미입력"));
-        return status;
     }
 
     private void checkGeminiCredential(String key, boolean usingSavedValue, TextView status, Button button) {
