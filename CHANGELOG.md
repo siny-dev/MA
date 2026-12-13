@@ -534,3 +534,9 @@
 - LDPlayer Android 14 로그에서 PackageInstaller가 완료 콜백으로 MA 화면을 직접 열 때 `balAllowedByPiSender=false`로 차단되는 원인을 확인했다. 1.0.100은 설치는 적용했지만 MA를 다시 열지 못했다.
 - 기존 재실행 경로를 복구해 PackageInstaller 완료를 MA의 실제 시작 화면으로 전달하고 기존 앱 작업(task)을 유지한다. Android 14 이상은 MA 첫 실행 때 ‘다른 앱 위에 표시’ 권한을 한 번 허용해야 한다. 이 권한은 MA가 화면 위에 창을 띄우는 용도가 아니라 Android가 PackageInstaller 완료 후 MA를 다시 열도록 허용하는 데 쓴다. LDPlayer의 현재 설치본에는 아직 허용되지 않았다.
 - versionCode 1715는 활성 긴급 패치 설치 코드 1714보다 높다. 로컬 `testDebugUnitTest` 전체 153개 테스트가 통과했다. LDPlayer에서 권한 허용 후 다음 온라인 업데이트의 자동 재실행까지 확인해야 검증 완료다.
+
+## 1.0.102 — LDPlayer 온라인 재실행 검증
+
+- 1.0.100에서 1.0.101로 AutoUpdate 온라인 설치가 적용된 뒤, 1.0.100 설치기 콜백은 Android 14의 백그라운드 실행 제한으로 차단됐다. 새 설치본 1.0.101은 실행되며 다음 업데이트를 처리할 수 있다.
+- LDPlayer Android 14에서 재실행 권한을 허용한 뒤, 같은 AutoUpdate 경로로 1.0.102를 배포해 업데이트 완료 후 MA가 자동으로 다시 열리는지 검증한다.
+- versionCode 1716은 활성 긴급 업데이트 코드 1715보다 높다. 검증 결과는 LDPlayer가 1716을 설치하고 MA 화면으로 돌아오는 것까지 확인한 후 기록한다.
