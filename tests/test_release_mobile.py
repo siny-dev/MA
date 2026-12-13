@@ -559,12 +559,13 @@ class MobileReleaseTests(unittest.TestCase):
                                        "version_code": 104, "source_ref": source_ref}]}
         with (patch.object(release, "_load_identity", return_value=identity),
               patch.object(release, "_assert_publishable_tree", return_value="head"),
-              patch.object(release, "_stable_version", return_value=(feed, 103)),
+              patch.object(release, "_stable_version", return_value=(feed, 103)) as stable,
               patch.object(release, "_resolve_source_commit", return_value=source_ref),
               patch.object(release, "_source_version_metadata", return_value=("1.0.001", 1)),
               patch.object(release, "_candidate", return_value="candidate-url") as candidate,
               patch.object(release, "_publish_emergency_patch", return_value="force-feed-commit") as publish):
             result = release._force_update(project, "1.0.001", "apply selected code")
+        stable.assert_called_once_with(identity[1], "alarm-123", "com.siny.apps.alarm_123")
         candidate.assert_called_once_with(project, "1.0.001", 105, source_ref, source_version_code=1)
         publish.assert_called_once_with(project, "candidate-alarm-123-v1.0.001-105", "apply selected code")
         self.assertIn("source 1.0.001 (source versionCode 1)", result)

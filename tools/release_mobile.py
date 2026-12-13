@@ -818,10 +818,10 @@ def _forced_source(project: Path, current: dict[str, Any], selector: str) -> tup
 
 def _force_update(project: Path, source_selector: str, message: str = "") -> str:
     """Rebuild a selected old source at a new Android versionCode and force it via AutoUpdate."""
-    app, _, _, _ = _load_identity(project)
+    app, mapping, _, _ = _load_identity(project)
     app_id = str(app["app_id"])
     _assert_publishable_tree(project)
-    current, stable_code = _stable_version(project, app_id, str(app["application_id"]))
+    current, stable_code = _stable_version(mapping, app_id, str(app["application_id"]))
     source_ref, version_name, source_code = _forced_source(project, current, source_selector)
     required_code = _max_installer_version_code(current, stable_code)
     if required_code >= 2_100_000_000:
