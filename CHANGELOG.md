@@ -539,9 +539,10 @@
 
 - 1.0.100에서 1.0.101로 AutoUpdate 온라인 설치가 적용된 뒤, 1.0.100 설치기 콜백은 Android 14의 백그라운드 실행 제한으로 차단됐다. 새 설치본 1.0.101은 실행되며 다음 업데이트를 처리할 수 있다.
 - LDPlayer Android 14에서 재실행 권한을 허용한 뒤 ‘최신 버전 확인’으로 1.0.102를 온라인 설치했다. PackageInstaller 로그에 `Background activity start ... allowed because SYSTEM_ALERT_WINDOW permission is granted`와 MA 설치 완료 콜백이 남았고, 설치 후 MA 화면이 다시 열렸다.
-- 앱 시작 시 자동 확인도 동일하게 동작하는지는 1.0.103에서 별도로 검증한다.
+- 후속 1.0.103에서 LDPlayer Android 14 앱 시작 자동 확인을 검증했다. 첫 요청은 공개 raw 피드 전파 지연으로 이전 버전이 반환됐고, 재확인 후 1.0.103을 자동 설치하고 MA 화면으로 복귀했다.
 
-## 1.0.103 — 앱 시작 자동 확인 검증
+## 1.0.103 — 앱 시작 자동 확인 및 재실행 검증 통과
 
-- LDPlayer Android 14에서 앱을 다시 열었을 때 새 버전을 자동 확인하고, 찾으면 별도 확인 버튼 없이 설치 후 MA 화면으로 복귀하는 흐름을 검증한다.
-- versionCode 1717은 활성 긴급 업데이트 코드 1716보다 높다. 테스트는 기존 1.0.102 앱을 종료한 뒤 MA 아이콘으로 시작해 수행한다.
+- LDPlayer Android 14에서 기존 1.0.102 (versionCode 1716)를 종료한 뒤 MA를 시작했다. 앱 시작 자동 확인이 versionCode 1717을 받아 Android 설치에 넘겼다.
+- 설치 완료 로그에 MA received PackageInstaller completion launch가 남았고, 설치 직후 앱 버전은 1.0.103 (versionCode 1717), 최상위 화면은 MainActivity였다. 5초 이내에 확인했다.
+- 최초 피드 요청은 GitHub raw의 이전 캐시 응답(1.0.102)을 반환했지만, 재요청에서 1.0.103 피드가 전달되어 자동 업데이트가 완료됐다. 이 전파 지연은 재현 시 업데이트 실패로 오인되지 않도록 기록한다.
