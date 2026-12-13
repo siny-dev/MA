@@ -1782,7 +1782,7 @@ public class MainActivity extends Activity {
         geminiKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.geminiApiKey().isEmpty()) geminiKey.setHint("저장된 키 유지 중 · 바꾸려면 새 키 입력");
         form.addView(geminiKey);
-        TextView geminiKeyStatus = credentialStatus("Gemini", settings.geminiApiKey());
+        TextView geminiKeyStatus = credentialStatus("구글 API 키", settings.geminiApiKey());
         form.addView(geminiKeyStatus);
         Button getGeminiKey = actionButton("Gemini 무료 API 키 받기");
         getGeminiKey.setOnClickListener(v -> {
@@ -1803,14 +1803,14 @@ public class MainActivity extends Activity {
         naverId.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.naverApiKeyId().isEmpty()) naverId.setHint("저장된 Client ID 유지 중 · 바꾸려면 새 값 입력");
         form.addView(naverId);
-        TextView naverIdStatus = credentialStatus("NAVER Client ID", settings.naverApiKeyId());
+        TextView naverIdStatus = credentialStatus("네이버 API 키", settings.naverApiKeyId());
         form.addView(naverIdStatus);
         EditText naverSecret = field("NAVER API HUB Client Secret", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         naverSecret.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.naverApiKey().isEmpty()) naverSecret.setHint("저장된 Secret 유지 중 · 바꾸려면 새 값 입력");
         form.addView(naverSecret);
-        TextView naverSecretStatus = credentialStatus("NAVER Client Secret", settings.naverApiKey());
+        TextView naverSecretStatus = credentialStatus("네이버 PW 키", settings.naverApiKey());
         form.addView(naverSecretStatus);
         TextView backupHelp = new TextView(this);
         backupHelp.setText("저장 버튼을 누르면 MA 전용 설정 파일에 자동 저장됩니다. 파일명은 자동으로 정해지며 다른 백업 파일도 불러올 수 있습니다.");
@@ -1977,17 +1977,11 @@ public class MainActivity extends Activity {
     private TextView credentialStatus(String label, String value) {
         TextView status = new TextView(this);
         status.setTextSize(13);
-        status.setTextColor(0xff52616a);
+        boolean saved = value != null && !value.trim().isEmpty();
+        status.setTextColor(saved ? 0xff087f73 : 0xff52616a);
         status.setPadding(dp(4), dp(2), dp(4), dp(6));
-        status.setText(maskedCredentialStatus(label, value));
+        status.setText(label + (saved ? " 입력 완료" : " 미입력"));
         return status;
-    }
-
-    private String maskedCredentialStatus(String label, String value) {
-        if (value == null || value.trim().isEmpty()) return label + ": 아직 등록되지 않았습니다.";
-        String trimmed = value.trim();
-        String suffix = trimmed.substring(Math.max(0, trimmed.length() - 4));
-        return label + ": 등록되었습니다 · 끝 4자리 ••••" + suffix;
     }
 
     private void checkGeminiCredential(String key, boolean usingSavedValue, TextView status, Button button) {
