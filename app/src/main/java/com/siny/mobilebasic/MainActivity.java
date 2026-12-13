@@ -1815,38 +1815,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams assistantHeadingParams = new LinearLayout.LayoutParams(-1, -2);
         assistantHeadingParams.topMargin = dp(18);
         form.addView(assistantHeading, assistantHeadingParams);
-        TextView assistantHelp = new TextView(this);
-        boolean naverConfigured = !settings.naverApiKeyId().trim().isEmpty()
-                && !settings.naverApiKey().trim().isEmpty();
-        boolean geminiConfigured = !settings.geminiApiKey().trim().isEmpty();
-        assistantHelp.setText("Gemini: " + (geminiConfigured ? "설정됨" : "설정 필요")
-                + "\nNAVER API HUB 장소 검색 키: " + (naverConfigured ? "저장됨 · 검색 권한은 별도 확인" : "설정 필요")
-                + "\n음성 녹음은 Gemini에 전송되고, 장소 검색에는 NAVER API HUB를 사용합니다. "
-                + "Client ID와 Secret 저장 여부만 표시하며, 네이버 앱에 지역 검색 API가 선택돼야 실제 검색됩니다. "
-                + "비워 둔 항목은 저장된 값을 유지합니다.");
-        form.addView(assistantHelp);
-        TextView voiceHelp = new TextView(this);
-        voiceHelp.setText("음성 답변은 같은 NAVER 키로 CLOVA Voice를 시도하고, 사용할 수 없으면 휴대폰 기본 음성으로 읽습니다.");
-        voiceHelp.setTextSize(14);
-        voiceHelp.setTextColor(0xff52616a);
-        form.addView(voiceHelp);
-        voiceHelp.setVisibility(View.GONE);
         EditText geminiKey = field("Gemini API key (무료 등급)", "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         geminiKey.setTransformationMethod(PasswordTransformationMethod.getInstance());
         if (!settings.geminiApiKey().isEmpty()) geminiKey.setHint("저장된 키 유지 중 · 바꾸려면 새 키 입력");
         form.addView(geminiKey);
-        TextView geminiKeyStatus = credentialStatus("구글 API 키", settings.geminiApiKey());
+        TextView geminiKeyStatus = credentialStatus("제미나이 API 키", settings.geminiApiKey());
         form.addView(geminiKeyStatus);
-        Button getGeminiKey = actionButton("Gemini 무료 API 키 받기");
-        getGeminiKey.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")));
-            } catch (Exception e) {
-                Toast.makeText(this, "브라우저를 열지 못했습니다.", Toast.LENGTH_SHORT).show();
-            }
-        });
-        form.addView(getGeminiKey, actionParams());
         TextView geminiPrivacy = new TextView(this);
         geminiPrivacy.setText("무료 등급에는 사용량 제한이 있고, 음성·질문이 Google 서비스 개선에 이용될 수 있습니다.");
         geminiPrivacy.setTextSize(12);
@@ -2033,8 +2008,8 @@ public class MainActivity extends Activity {
         status.setTextSize(13);
         boolean saved = value != null && !value.trim().isEmpty();
         status.setTextColor(saved ? 0xff087f73 : 0xff52616a);
-        status.setPadding(dp(4), dp(2), dp(4), dp(6));
-        status.setText(label + (saved ? " 입력 완료" : " 미입력"));
+        status.setPadding(dp(4), dp(0), dp(4), dp(2));
+        status.setText(label + (saved ? " 입력완료" : " 미입력"));
         return status;
     }
 
