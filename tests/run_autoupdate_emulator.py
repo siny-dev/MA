@@ -365,12 +365,12 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                               capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     sdk_level = int(sdk_text)
     expected_callback_markers = (
-        "Installed version verified; launching updated MA",
-        "Launched MA after PackageInstaller callback",
+        "MA received PackageInstaller completion launch",
     )
-    # ActivityManager can report the resumed Activity before the app's first
-    # lifecycle callback has written its log line. Wait for that callback rather
-    # than sampling logcat once and turning a valid relaunch into a race failure.
+    # MA now receives PackageInstaller's callback directly in MainActivity. The
+    # older UpdateStatusActivity log markers belong to the retired relay path.
+    # The gate separately verifies the installed version, resumed MainActivity,
+    # and live process before accepting this callback marker.
     callback_log = ""
     callback_deadline = time.monotonic() + 10
     while time.monotonic() < callback_deadline:
@@ -393,7 +393,7 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
                                    + "Filtered callback log:\n" + callback_log
                                    + "\nRelevant full logcat:\n" + "\n".join(relevant[-300:]),
                                    encoding="utf-8")
-        raise RuntimeError("The launcher was visible without the complete PackageInstaller callback chain. "
+        raise RuntimeError("The launcher was visible without the direct PackageInstaller callback. "
                            "SystemUI reopening MA does not count as success; see " + str(diagnostic_path))
     if installed_version_code(adb_command()) != NEXT_CODE or not process_id:
         raise RuntimeError("MA did not remain running on the newly installed version after callback relaunch.")
