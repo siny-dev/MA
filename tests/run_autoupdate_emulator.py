@@ -157,7 +157,9 @@ def assert_release_app_launches(adb_command, label: str, temp: Path) -> None:
     crash = re.search(r"FATAL EXCEPTION|Fatal signal \d+|Process:\s*" + re.escape(PACKAGE), diagnostics)
     if not pid or log.returncode != 0 or crash:
         excerpt = diagnostics[-12000:] if diagnostics else log.stderr
-        failure = temp / ("launch-" + re.sub(r"[^a-z0-9_-]+", "-", label.casefold()) + ".txt")
+        diagnostics_dir = ROOT / "app" / "build" / "outputs" / "avd-instrumentation"
+        diagnostics_dir.mkdir(parents=True, exist_ok=True)
+        failure = diagnostics_dir / ("launch-" + re.sub(r"[^a-z0-9_-]+", "-", label.casefold()) + ".txt")
         failure.write_text(launch.stdout + "\n" + launch.stderr + "\n" + excerpt, encoding="utf-8")
         raise RuntimeError(f"{label} failed its release APK launch smoke check; details: {failure}")
 
@@ -409,13 +411,17 @@ def main() -> int:
             raise RuntimeError("MA_AUTOUPDATE_SERIAL must name an Android emulator; physical devices are never targeted.")
         devices = [serial for serial in devices if serial == requested_serial]
     started_emulator = None
+    emulator_log = None
     if not devices:
         if requested_serial and os.environ.get("MA_AUTOUPDATE_START_AVD", "").strip() != "1":
             raise RuntimeError("Requested release-test emulator is not connected; refusing to use another device.")
+        emulator_log_path = ROOT / "app" / "build" / "outputs" / "avd-instrumentation" / "release-gate-emulator.log"
+        emulator_log_path.parent.mkdir(parents=True, exist_ok=True)
+        emulator_log = emulator_log_path.open("w", encoding="utf-8", errors="replace")
         started_emulator = subprocess.Popen(
             [str(EMULATOR), "-avd", AVD_NAME, "-port", str(EMULATOR_PORT), "-wipe-data",
              "-no-window", "-no-audio", "-no-boot-anim"],
-            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=ROOT, stdout=emulator_log, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         serial = requested_serial or f"emulator-{EMULATOR_PORT}"
@@ -777,6 +783,9 @@ def main() -> int:
                     started_emulator.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     started_emulator.terminate()
+            if emulator_log is not None:
+                emulator_log.flush()
+                emulator_log.close()
             if remaining:
                 raise RuntimeError("Disposable test app cleanup failed: " + uninstall_error)
     release_pair = "; exact stable APK accepted the signed candidate as an Android package update" if release_baseline else ""
