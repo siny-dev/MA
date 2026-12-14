@@ -23,8 +23,11 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = Path(r"C:\AI-Work\Toolchains\MobileBasicTool")
 ADB = Path(os.environ.get("MA_AUTOUPDATE_ADB", str(TOOLCHAIN / "android-sdk" / "platform-tools" / "adb.exe")))
-EMULATOR = TOOLCHAIN / "android-sdk" / "emulator" / "emulator.exe"
+EMULATOR = Path(os.environ.get(
+    "MA_AUTOUPDATE_EMULATOR", str(TOOLCHAIN / "android-sdk" / "emulator" / "emulator.exe")
+))
 AVD_NAME = os.environ.get("MA_AUTOUPDATE_AVD_NAME", "MA_AutoUpdate_ReleaseGate")
+EMULATOR_PORT = int(os.environ.get("MA_AUTOUPDATE_EMULATOR_PORT", "5554"))
 PACKAGE = "com.siny.apps.ma_3c44c3e1b8"
 TEST_PACKAGE = PACKAGE + ".test"
 APP_ID = "ma-3c44c3e1b8"
@@ -393,17 +396,20 @@ def main() -> int:
     devices = connected_emulators()
     requested_serial = os.environ.get("MA_AUTOUPDATE_SERIAL", "").strip()
     if requested_serial:
-        if not re.fullmatch(r"emulator-\d+", requested_serial) or requested_serial not in devices:
-            raise RuntimeError("MA_AUTOUPDATE_SERIAL must name a connected emulator; physical devices are never targeted.")
-        devices = [requested_serial]
+        if not re.fullmatch(r"emulator-\d+", requested_serial):
+            raise RuntimeError("MA_AUTOUPDATE_SERIAL must name an Android emulator; physical devices are never targeted.")
+        devices = [serial for serial in devices if serial == requested_serial]
     started_emulator = None
     if not devices:
+        if requested_serial and os.environ.get("MA_AUTOUPDATE_START_AVD", "").strip() != "1":
+            raise RuntimeError("Requested release-test emulator is not connected; refusing to use another device.")
         started_emulator = subprocess.Popen(
-            [str(EMULATOR), "-avd", AVD_NAME, "-wipe-data", "-no-window", "-no-audio", "-no-boot-anim"],
+            [str(EMULATOR), "-avd", AVD_NAME, "-port", str(EMULATOR_PORT), "-wipe-data",
+             "-no-window", "-no-audio", "-no-boot-anim"],
             cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        serial = "emulator-5554"
+        serial = requested_serial or f"emulator-{EMULATOR_PORT}"
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
             if started_emulator.poll() is not None:
