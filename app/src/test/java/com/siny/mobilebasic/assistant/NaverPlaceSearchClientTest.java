@@ -14,6 +14,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -131,6 +132,50 @@ public final class NaverPlaceSearchClientTest {
         }
     }
 
+
+    @Test public void typedConfirmationCollectsAllSearchVariantsToFindRepeatedNeighborhoods() throws Exception {
+        String body = "{\"items\":[{\"title\":\"서동피부과\",\"category\":\"병원 > 피부과\","
+                + "\"address\":\"부산광역시 금정구 서동 123\",\"roadAddress\":\"부산광역시 금정구 서동로 10\","
+                + "\"mapx\":\"1291056000\",\"mapy\":\"352134000\"}]}";
+        List<String> requests = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<Throwable> serverFailure = new AtomicReference<>();
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread responder = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 3; i++) {
+                        try (Socket socket = server.accept()) {
+                            BufferedReader reader = new BufferedReader(new InputStreamReader(
+                                    socket.getInputStream(), StandardCharsets.US_ASCII));
+                            requests.add(reader.readLine());
+                            String line;
+                            while ((line = reader.readLine()) != null && !line.isEmpty()) { /* consume request */ }
+                            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                            OutputStream output = socket.getOutputStream();
+                            output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                                    + "Content-Length: " + payload.length + "\r\nConnection: close\r\n\r\n")
+                                    .getBytes(StandardCharsets.US_ASCII));
+                            output.write(payload);
+                            output.flush();
+                        }
+                    }
+                } catch (Throwable failure) { serverFailure.set(failure); }
+            }, "fake-naver-typed-search");
+            responder.start();
+
+            List<PlaceCandidate> places = new NaverPlaceSearchClient(
+                    "http://127.0.0.1:" + server.getLocalPort() + "/search/v1/local")
+                    .searchForTypedConfirmation("서동 피부과", "서동 피부과", "test-client-id", "test-client-secret");
+            responder.join(3000L);
+
+            assertTrue("Fake NAVER endpoint did not finish", !responder.isAlive());
+            assertTrue("Fake NAVER endpoint failed: " + serverFailure.get(), serverFailure.get() == null);
+            assertEquals(3, requests.size());
+            assertTrue(requests.get(0).contains("query=" + URLEncoder.encode("서동 피부과", "UTF-8")));
+            assertTrue(requests.get(1).contains("query=" + URLEncoder.encode("피부과 서동", "UTF-8")));
+            assertTrue(requests.get(2).contains("query=" + URLEncoder.encode("서동 피부과 의원", "UTF-8")));
+            assertEquals("duplicate responses are merged", 1, places.size());
+        }
+    }
 
     @Test public void http401RemainsAnAuthenticationFailureWhenJsonBodyContainsCode200() throws Exception {
         String body = "{\"errorCode\":\"200\",\"message\":\"not authorized\"}";

@@ -267,6 +267,63 @@ public final class GeminiAssistantClient {
         }
     }
 
+    /**
+     * Uses Gemini to interpret a typed destination against real NAVER results. The model can
+     * shortlist candidates and disambiguate repeated neighborhood names, but cannot invent a
+     * place or start navigation; the caller still asks the user to confirm.
+     */
+    public Ranking rankTypedSearch(String userRequest, List<PlaceCandidate> candidates) throws IOException {
+        NaverPlaceRelevance.Result eligible = NaverPlaceRelevance.filterForTypedConfirmation(
+                userRequest, candidates);
+        if (!eligible.accepted())
+            return new Ranking("none", -1, eligible.rejectionReason, eligible.indexes);
+        JSONObject input = typedPlaceRankingInput(userRequest, candidates, eligible.indexes);
+        String prompt = "사용자는 70대 이상 한국어 사용자입니다. 입력한 검색어의 뜻을 실제 NAVER 장소 결과와 대조하세요. "
+                + "사용자가 시/구를 생략하고 동네와 진료과만 입력했으면 주소에 나온 시·구·동으로 실제 후보를 구분하세요. "
+                + "후보는 NAVER가 반환한 장소뿐입니다. 목록에 없는 주소나 장소를 만들지 마세요. "
+                + "검색어와 지역·업종이 맞을 가능성이 있는 모든 후보의 index를 반환하세요. "
+                + "동일한 동네가 여러 도시에 있으면 각 실제 후보를 남겨 사용자가 주소를 보고 고르게 하세요. "
+                + "분류가 일반 의원/병원으로만 표시되면 특정 진료과라고 단정하지 말고, 사용자가 이름과 주소를 확인하도록 하세요. "
+                + "JSON만 반환: {\"indexes\":[실제 목록 index, ...]}. 적합한 후보가 없으면 빈 배열입니다.";
+        JSONObject response = ask(prompt, input.toString());
+        List<Integer> selected = parseTypedCandidateIndexes(response, eligible.indexes, candidates.size());
+        if (selected.isEmpty())
+            return new Ranking("none", -1, "no-matching-place", eligible.indexes);
+        return new Ranking("choose", -1, "", selected);
+    }
+
+    static JSONObject typedPlaceRankingInput(String userRequest, List<PlaceCandidate> candidates,
+                                             List<Integer> eligibleIndexes) throws IOException {
+        try {
+            JSONObject input = new JSONObject().put("user_request", userRequest == null ? "" : userRequest.trim());
+            JSONArray results = new JSONArray();
+            for (int index : eligibleIndexes) {
+                if (index < 0 || index >= candidates.size()) continue;
+                PlaceCandidate item = candidates.get(index);
+                results.put(new JSONObject().put("index", index).put("name", item.name)
+                        .put("category", item.category).put("address", item.displayAddress()));
+            }
+            input.put("naver_results", results);
+            return input;
+        } catch (JSONException error) {
+            throw new IOException("검색 결과를 AI에 전달하지 못했습니다.", error);
+        }
+    }
+
+    static List<Integer> parseTypedCandidateIndexes(JSONObject response, List<Integer> eligibleIndexes,
+                                                    int candidateCount) {
+        JSONArray values = response == null ? null : response.optJSONArray("indexes");
+        if (values == null || eligibleIndexes == null || candidateCount < 0)
+            return Collections.emptyList();
+        List<Integer> selected = new java.util.ArrayList<>();
+        for (int i = 0; i < values.length() && selected.size() < 10; i++) {
+            int index = values.optInt(i, -1);
+            if (index >= 0 && index < candidateCount && eligibleIndexes.contains(index) && !selected.contains(index))
+                selected.add(index);
+        }
+        return selected;
+    }
+
     public Ranking rank(String transcript, String query, List<PlaceCandidate> candidates) throws IOException {
         return rank(transcript, query, transcript, candidates);
     }

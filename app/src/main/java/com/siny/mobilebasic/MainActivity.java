@@ -820,27 +820,51 @@ public class MainActivity extends Activity {
             input.setError("검색할 장소를 입력해 주세요.");
             return;
         }
+        String geminiKey = settings.geminiApiKey();
         String keyId = settings.naverApiKeyId();
         String key = settings.naverApiKey();
+        if (geminiKey.trim().isEmpty()) {
+            showTypedPlaceSearchFallback(query, "Gemini API 키가 설정되지 않았어요. AI가 검색 결과를 확인하려면 설정에서 키를 저장해 주세요.");
+            return;
+        }
         if (keyId.trim().isEmpty() || key.trim().isEmpty()) {
             showTypedPlaceSearchFallback(query, "NAVER 지역 검색 키가 설정되지 않았어요. 설정에서 Client ID와 Client Secret을 저장해 주세요.");
             return;
         }
         button.setEnabled(false);
-        showConversation("장소를 찾고 있어요.");
+        showConversation("네이버 검색 결과를 AI가 확인하고 있어요.");
         long requestId = typedPlaceSearchSequence.incrementAndGet();
         Runnable deadline = () -> {
             if (!typedPlaceSearchSequence.compareAndSet(requestId, requestId + 1L)) return;
             button.setEnabled(true);
             showTypedPlaceSearchFallback(query,
-                    "NAVER 장소 검색이 32초 안에 응답하지 않았어요. 잠시 뒤 다시 시도해 주세요.");
+                    "AI가 네이버 검색 결과를 확인하는 데 시간이 오래 걸려 검색을 마치지 못했어요. 다시 시도해 주세요.");
         };
-        handler.postDelayed(deadline, 32_000L);
+        handler.postDelayed(deadline, 75_000L);
         try {
             assistantWorker.execute(() -> {
                 try {
-                    List<PlaceCandidate> places = new NaverPlaceSearchClient().searchMatching(
-                            query, query, query, keyId, key);
+                    NaverPlaceSearchClient naver = new NaverPlaceSearchClient();
+                    List<PlaceCandidate> places = naver.searchForTypedConfirmation(query, query, keyId, key);
+                    if (places.isEmpty()) {
+                        handler.post(() -> {
+                            if (typedPlaceSearchSequence.get() != requestId || isFinishing() || isDestroyed()) return;
+                            handler.removeCallbacks(deadline);
+                            button.setEnabled(true);
+                            if (!query.equals(input.getText().toString().trim())) {
+                                showConversation("");
+                                return;
+                            }
+                            showConversation("네이버에서 ‘" + query + "’ 검색 결과를 찾지 못했어요. 어느 시·구의 동네인지 알려주세요.");
+                        });
+                        return;
+                    }
+                    GeminiAssistantClient gemini = new GeminiAssistantClient(geminiKey);
+                    GeminiAssistantClient.Ranking ranking = gemini.rankTypedSearch(query, places);
+                    List<PlaceCandidate> matchingPlaces = new ArrayList<>();
+                    for (int index : ranking.eligibleIndexes) {
+                        if (index >= 0 && index < places.size()) matchingPlaces.add(places.get(index));
+                    }
                     handler.post(() -> {
                         if (typedPlaceSearchSequence.get() != requestId || isFinishing() || isDestroyed()) return;
                         handler.removeCallbacks(deadline);
@@ -849,29 +873,14 @@ public class MainActivity extends Activity {
                             showConversation("");
                             return;
                         }
-                        if (places.isEmpty()) {
-                            showConversation("검색 결과가 없어요. 지역이나 장소 이름을 더 자세히 입력해 주세요.");
+                        if (matchingPlaces.isEmpty()) {
+                            String type = requestedPlaceType(query);
+                            showConversation("‘" + query + "’의 네이버 결과에서 " + type
+                                    + " 후보를 확인하지 못했어요. 어느 시·구의 동네인지 함께 입력해 주세요.");
                             return;
                         }
-                        NaverPlaceRelevance.Result relevance = NaverPlaceRelevance.filter(
-                                query, query, places);
-                        if (!relevance.accepted()) {
-                            showConversation(messageForUnverifiedPlace(relevance.rejectionReason));
-                            return;
-                        }
-                        List<PlaceCandidate> matchingPlaces = new ArrayList<>();
-                        for (int index : relevance.indexes) matchingPlaces.add(places.get(index));
                         showConversation("");
-                        String[] labels = new String[matchingPlaces.size()];
-                        for (int i = 0; i < matchingPlaces.size(); i++) {
-                            PlaceCandidate place = matchingPlaces.get(i);
-                            labels[i] = place.name + "\n" + place.displayAddress();
-                        }
-                        new AlertDialog.Builder(this)
-                                .setTitle("갈 장소를 선택해 주세요")
-                                .setItems(labels, (dialog, index) -> openTypedTransitRoute(matchingPlaces.get(index)))
-                                .setNegativeButton("닫기", null)
-                                .show();
+                        showTypedPlaceResults(query, matchingPlaces);
                     });
                 } catch (java.io.IOException failure) {
                     handler.post(() -> {
@@ -879,7 +888,7 @@ public class MainActivity extends Activity {
                         handler.removeCallbacks(deadline);
                         button.setEnabled(true);
                         showTypedPlaceSearchFallback(query, failure.getMessage() == null
-                                ? "NAVER 장소 검색에 실패했어요." : failure.getMessage());
+                                ? "AI와 네이버 장소 검색을 완료하지 못했어요." : failure.getMessage());
                     });
                 }
             });
@@ -888,6 +897,57 @@ public class MainActivity extends Activity {
             button.setEnabled(true);
             showConversation("잠깐 뒤 다시 검색해 주세요.");
         }
+    }
+
+    private String requestedPlaceType(String query) {
+        String compact = query == null ? "" : query.replaceAll("\\s+", "");
+        for (String type : new String[]{"피부과", "정형외과", "이비인후과", "산부인과", "소아청소년과",
+                "소아과", "치과", "안과", "내과", "비뇨기과", "신경외과", "약국", "병원"}) {
+            if (compact.contains(type)) return type;
+        }
+        return "장소";
+    }
+
+    private void showTypedPlaceResults(String query, List<PlaceCandidate> places) {
+        if (places == null || places.isEmpty()) return;
+        if (places.size() == 1) {
+            showTypedPlaceConfirmation(query, places, places.get(0));
+            return;
+        }
+        String[] labels = new String[places.size()];
+        for (int i = 0; i < places.size(); i++) {
+            PlaceCandidate place = places.get(i);
+            String category = place.category == null || place.category.trim().isEmpty()
+                    ? "네이버 분류 없음" : "분류: " + place.category;
+            labels[i] = place.name + "\n" + place.displayAddress() + "\n" + category;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("어느 지역의 장소가 맞나요?")
+                .setItems(labels, (dialog, index) -> showTypedPlaceConfirmation(query, places, places.get(index)))
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    private void showTypedPlaceConfirmation(String query, List<PlaceCandidate> places, PlaceCandidate place) {
+        String category = place.category == null || place.category.trim().isEmpty()
+                ? "네이버 분류 없음" : "네이버 분류: " + place.category;
+        String medicalType = requestedPlaceType(query);
+        boolean specialtyVisible = !"장소".equals(medicalType)
+                && place.category != null
+                && place.category.replaceAll("\\s+", "").contains(medicalType);
+        String note = !"장소".equals(medicalType) && !specialtyVisible
+                ? "\n\n네이버 분류에 요청한 진료과가 표시되지 않았어요. 진료과와 주소를 확인해 주세요."
+                : "";
+        String message = "네이버에서 찾은 후보예요.\n\n" + place.name + "\n" + place.displayAddress()
+                + "\n" + category + note + "\n\n이곳이 찾으시는 곳이 맞나요?";
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("장소 확인")
+                .setMessage(message)
+                .setPositiveButton("맞아요, 길찾기", (shown, which) -> openTypedTransitRoute(place))
+                .setNegativeButton(places.size() > 1 ? "다른 후보" : "취소", (shown, which) -> {
+                    if (places.size() > 1) showTypedPlaceResults(query, places);
+                });
+        dialog.show();
     }
 
     private void showTypedPlaceSearchFallback(String query, String message) {

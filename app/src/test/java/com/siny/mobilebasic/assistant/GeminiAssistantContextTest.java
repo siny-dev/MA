@@ -8,6 +8,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 
 public final class GeminiAssistantContextTest {
@@ -67,6 +68,24 @@ public final class GeminiAssistantContextTest {
 
         assertThrows(java.io.IOException.class,
                 () -> GeminiAssistantClient.parseInterpretation(response));
+    }
+
+    @Test public void typedSearchSendsActualNaverAddressesAndRejectsInventedCandidateIndexes() throws Exception {
+        PlaceCandidate busan = new PlaceCandidate("서동피부과", "병원 > 피부과",
+                "부산광역시 금정구 서동 123", "부산광역시 금정구 서동로 10", 35.2134, 129.1056);
+        PlaceCandidate daegu = new PlaceCandidate("서동의원", "병원 > 의원",
+                "대구광역시 동구 서동 456", "대구광역시 동구 서동로 20", 35.2134, 129.1056);
+        JSONObject input = GeminiAssistantClient.typedPlaceRankingInput(
+                "서동 피부과", Arrays.asList(busan, daegu), Arrays.asList(0, 1));
+
+        assertEquals("서동 피부과", input.getString("user_request"));
+        assertEquals("부산광역시 금정구 서동로 10",
+                input.getJSONArray("naver_results").getJSONObject(0).getString("address"));
+        assertEquals("대구광역시 동구 서동로 20",
+                input.getJSONArray("naver_results").getJSONObject(1).getString("address"));
+        assertEquals(Arrays.asList(1), GeminiAssistantClient.parseTypedCandidateIndexes(
+                new JSONObject().put("indexes", new JSONArray().put(1).put(99).put(1)),
+                Arrays.asList(0, 1), 2));
     }
 
     @Test public void destinationAudioIsSentAsAudioAndInterpretedInOneStructuredTurn() throws Exception {

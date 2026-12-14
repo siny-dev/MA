@@ -92,6 +92,18 @@ public final class NaverPlaceSearchClient {
         return combined;
     }
 
+    /** Collects all query variants for typed place disambiguation, including repeated city/neighborhood names. */
+    public List<PlaceCandidate> searchForTypedConfirmation(String userRequest, String searchQuery,
+                                                           String keyId, String key) throws IOException {
+        List<PlaceCandidate> combined = new ArrayList<>();
+        for (String query : NaverPlaceRelevance.searchQueryVariants(userRequest, searchQuery)) {
+            for (PlaceCandidate candidate : search(query, keyId, key)) {
+                if (!containsEquivalent(combined, candidate)) combined.add(candidate);
+            }
+        }
+        return combined;
+    }
+
     private static boolean containsEquivalent(List<PlaceCandidate> items, PlaceCandidate candidate) {
         for (PlaceCandidate item : items) {
             if (item.name.equals(candidate.name) && item.displayAddress().equals(candidate.displayAddress())) return true;

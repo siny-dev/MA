@@ -69,6 +69,45 @@ public final class NaverPlaceRelevanceTest {
         }
     }
 
+    @Test public void typedSearchSurfacesSameDongInDifferentCitiesSoTheUserCanChooseByAddress() {
+        PlaceCandidate busan = candidate("서동피부과", "병원 > 피부과",
+                "부산광역시 금정구 서동 123", "부산광역시 금정구 서동로 10");
+        PlaceCandidate daegu = candidate("서동의원", "병원 > 의원",
+                "대구광역시 동구 서동 456", "대구광역시 동구 서동로 20");
+        PlaceCandidate wrongSpecialty = candidate("서동내과", "병원 > 내과",
+                "부산광역시 금정구 서동 789", "부산광역시 금정구 서동로 30");
+
+        NaverPlaceRelevance.Result result = NaverPlaceRelevance.filterForTypedConfirmation(
+                "서동 피부과", Arrays.asList(busan, daegu, wrongSpecialty));
+
+        assertTrue(result.rejectionReason, result.accepted());
+        assertEquals(Arrays.asList(0, 1), result.indexes);
+    }
+
+    @Test public void typedSearchCanSurfaceGenericClinicOnlyForExplicitUserConfirmation() {
+        PlaceCandidate genericClinic = candidate("서동우리의원", "의료,건강 > 병원 > 의원",
+                "부산광역시 금정구 서동 123", "부산광역시 금정구 서동로 10");
+        PlaceCandidate wrongSpecialty = candidate("서동내과", "병원 > 내과",
+                "부산광역시 금정구 서동 456", "부산광역시 금정구 서동로 20");
+
+        NaverPlaceRelevance.Result result = NaverPlaceRelevance.filterForTypedConfirmation(
+                "서동 피부과", Arrays.asList(genericClinic, wrongSpecialty));
+
+        assertTrue(result.rejectionReason, result.accepted());
+        assertEquals(Collections.singletonList(0), result.indexes);
+    }
+
+    @Test public void typedSearchStillRejectsAClinicFromTheWrongNeighborhood() {
+        PlaceCandidate wrongNeighborhood = candidate("서동피부과", "병원 > 피부과",
+                "부산광역시 금정구 장전동 123", "부산광역시 금정구 장전로 10");
+
+        NaverPlaceRelevance.Result result = NaverPlaceRelevance.filterForTypedConfirmation(
+                "서동 피부과", Collections.singletonList(wrongNeighborhood));
+
+        assertFalse(result.accepted());
+        assertEquals("area-not-matched", result.rejectionReason);
+    }
+
     @Test public void cannotConfirmDoctorCredentialsFromPlaceCategoryAlone() {
         PlaceCandidate clinic = candidate("이종호피부과", "병원 > 피부과",
                 "부산광역시 금정구 서동 123", "부산광역시 금정구 서동로 10");

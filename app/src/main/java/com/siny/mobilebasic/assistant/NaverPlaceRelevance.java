@@ -431,6 +431,47 @@ public final class NaverPlaceRelevance {
         return request.isEmpty() ? term : request + " " + term;
     }
 
+    /**
+     * Candidate gate for typed searches. Exact category/address matches remain preferred; when
+     * NAVER labels a real clinic only as a generic hospital/clinic, surface it for explicit user
+     * confirmation instead of ending the flow with a false "no specialty" result.
+     */
+    public static Result filterForTypedConfirmation(String userRequest, List<PlaceCandidate> places) {
+        String request = safe(userRequest).trim();
+        if (request.isEmpty()) return Result.rejected("destination-required");
+        String preflight = preflight(request, request);
+        if ("qualification-unverified".equals(preflight)) return Result.rejected(preflight);
+        List<String> requestedAreas = areaTokens(request);
+        if (requestedAreas.isEmpty()) return Result.rejected("area-required");
+
+        Result exact = filter(request, request, request, places);
+        if (!exact.accepted() && !"category-not-verified".equals(exact.rejectionReason)) return exact;
+
+        String requestedCategory = requiredMedicalCategory(compact(request));
+        if (requestedCategory.isEmpty()) return exact;
+        List<Integer> possible = new ArrayList<>();
+        if (exact.accepted()) possible.addAll(exact.indexes);
+        for (int i = 0; i < places.size(); i++) {
+            if (possible.contains(i)) continue;
+            PlaceCandidate place = places.get(i);
+            if (!hasAllAreas(place, requestedAreas)) continue;
+            if (hasMedicalCategory(place, requestedCategory)
+                    || isGenericMedicalProvider(place, requestedCategory)) possible.add(i);
+        }
+        return possible.isEmpty() ? exact : Result.accepted(possible);
+    }
+
+    private static boolean isGenericMedicalProvider(PlaceCandidate place, String requestedCategory) {
+        String metadata = compact(place.name + " " + place.category);
+        for (String category : MEDICAL_CATEGORIES) {
+            if (category.equals(requestedCategory) || category.equals("병원")) continue;
+            if (metadata.contains(compact(category))) return false;
+        }
+        if (requestedCategory.equals("약국")) return false;
+        return metadata.contains("병원") || metadata.contains("의원") || metadata.contains("의료")
+                || metadata.contains("클리닉") || metadata.contains("clinic") || metadata.contains("hospital");
+    }
+
     public static Result filter(String userRequest, String searchQuery, List<PlaceCandidate> places) {
         return filter(userRequest, searchQuery, userRequest, places);
     }
