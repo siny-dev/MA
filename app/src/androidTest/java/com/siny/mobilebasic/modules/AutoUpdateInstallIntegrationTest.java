@@ -18,7 +18,6 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
@@ -43,7 +42,7 @@ public final class AutoUpdateInstallIntegrationTest {
         }
     }
 
-    @Test public void relaunchDoesNotRequestOverlayPermission() {
+    @Test public void relaunchPermissionDeclarationMatchesAndroid14Policy() {
         Context context = ApplicationProvider.getApplicationContext();
         try {
             android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(
@@ -53,7 +52,12 @@ public final class AutoUpdateInstallIntegrationTest {
             for (String permission : info.requestedPermissions) {
                 declared |= Manifest.permission.SYSTEM_ALERT_WINDOW.equals(permission);
             }
-            assertFalse("MA must not ask for overlay access to relaunch after an update.", declared);
+            assertTrue("MA needs the declared Android 14+ callback permission used by its relaunch policy.",
+                    declared);
+            assertEquals("The callback permission gate must match the installed Android permission state.",
+                    Build.VERSION.SDK_INT >= 34 && !AutoUpdateModule.hasInstallerCallbackOverlayAccess(context),
+                    AutoUpdateModule.needsInstallerCallbackOverlayAccess(Build.VERSION.SDK_INT,
+                            AutoUpdateModule.hasInstallerCallbackOverlayAccess(context)));
         } catch (PackageManager.NameNotFoundException missing) {
             throw new AssertionError("Installed MA package metadata is unavailable", missing);
         }

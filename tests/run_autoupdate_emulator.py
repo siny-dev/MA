@@ -191,14 +191,23 @@ def run_launcher_to_installed_update(adb_command, baseline: Path, temp: Path,
         raise RuntimeError("The isolated integration build did not preserve both APKs for direct instrumentation.")
     run(adb_command("install", "-r", "-d", str(target_apk)))
     run(adb_command("install", "-r", str(test_apk)))
-    # Reapply after both installs so instrumentation does not reset the installer
-    # app-op; the test must not depend on SYSTEM_ALERT_WINDOW or a user permission flow.
+    # The release-gate AVD is disposable. Match the already-authorized LDPlayer setup:
+    # package installation permission and the Android 14+ callback overlay app-op are
+    # granted on this test device so the launcher-to-install flow can run unattended.
     run(adb_command("shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"))
+    run(adb_command("shell", "appops", "set", PACKAGE, "SYSTEM_ALERT_WINDOW", "allow"))
     appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
                                          "REQUEST_INSTALL_PACKAGES"), check=True,
                             capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     if "allow" not in appops.casefold():
         raise RuntimeError("AVD did not grant the disposable app's install permission app-op: " + appops)
+    overlay_appops = subprocess.run(adb_command("shell", "appops", "get", PACKAGE,
+                                                 "SYSTEM_ALERT_WINDOW"), check=True,
+                                    capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace").stdout
+    if "allow" not in overlay_appops.casefold():
+        raise RuntimeError("AVD did not grant the disposable app's callback overlay app-op: "
+                           + overlay_appops)
     instruments = subprocess.run(
         adb_command("shell", "pm", "list", "instrumentation"), check=True,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
