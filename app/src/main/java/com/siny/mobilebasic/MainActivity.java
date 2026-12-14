@@ -833,13 +833,14 @@ public class MainActivity extends Activity {
             if (!typedPlaceSearchSequence.compareAndSet(requestId, requestId + 1L)) return;
             button.setEnabled(true);
             showTypedPlaceSearchFallback(query,
-                    "NAVER 장소 검색이 12초 안에 응답하지 않았어요. 잠시 뒤 다시 시도해 주세요.");
+                    "NAVER 장소 검색이 32초 안에 응답하지 않았어요. 잠시 뒤 다시 시도해 주세요.");
         };
-        handler.postDelayed(deadline, 12_000L);
+        handler.postDelayed(deadline, 32_000L);
         try {
             assistantWorker.execute(() -> {
                 try {
-                    List<PlaceCandidate> places = new NaverPlaceSearchClient().search(query, keyId, key);
+                    List<PlaceCandidate> places = new NaverPlaceSearchClient().searchMatching(
+                            query, query, query, keyId, key);
                     handler.post(() -> {
                         if (typedPlaceSearchSequence.get() != requestId || isFinishing() || isDestroyed()) return;
                         handler.removeCallbacks(deadline);
@@ -1721,7 +1722,7 @@ public class MainActivity extends Activity {
         if ("qualification-unverified".equals(reason))
             return "검색 정보만으로 전문의 여부를 확인할 수 없어요. 확인할 수 있는 병원 이름이나 조건을 말씀해 주세요.";
         if ("category-not-verified".equals(reason))
-            return "검색 결과에서 말씀하신 진료과를 확인하지 못했어요. 다른 동네나 병원 이름을 말씀해 주세요.";
+            return "검색 결과에서 요청하신 진료과가 확인되지 않았어요. 시·구와 동네를 함께 입력하거나 병원 이름을 입력해 주세요.";
         if ("area-not-matched".equals(reason))
             return "검색 결과가 말씀하신 동네와 맞지 않아요. 동네를 다시 말씀해 주세요.";
         return "검색 결과에서 요청하신 조건에 맞는 장소를 확인하지 못했어요. 다른 이름이나 동네를 말씀해 주세요.";

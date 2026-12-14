@@ -77,6 +77,61 @@ public final class NaverPlaceSearchClientTest {
         }
     }
 
+    @Test public void searchMatchingRetriesCategoryFirstAndStopsAfterVerifiedClinic() throws Exception {
+        String wrongCategory = "{\"items\":[{\"title\":\"서동내과\",\"category\":\"병원 > 내과\","
+                + "\"address\":\"부산광역시 금정구 서동 456\",\"roadAddress\":\"부산광역시 금정구 서동로 20\","
+                + "\"mapx\":\"1291066000\",\"mapy\":\"352134100\"}]}";
+        String clinic = "{\"items\":[{\"title\":\"이종호피부과\",\"category\":\"병원 > 피부과\","
+                + "\"address\":\"부산광역시 금정구 서동 123\",\"roadAddress\":\"부산광역시 금정구 서동로 10\","
+                + "\"mapx\":\"1291056000\",\"mapy\":\"352134000\"}]}";
+        AtomicReference<String> firstRequest = new AtomicReference<>();
+        AtomicReference<String> secondRequest = new AtomicReference<>();
+        AtomicReference<Throwable> serverFailure = new AtomicReference<>();
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread responder = new Thread(() -> {
+                try {
+                    for (int index = 0; index < 2; index++) {
+                        try (Socket socket = server.accept()) {
+                            BufferedReader reader = new BufferedReader(new InputStreamReader(
+                                    socket.getInputStream(), StandardCharsets.US_ASCII));
+                            String request = reader.readLine();
+                            String line;
+                            while ((line = reader.readLine()) != null && !line.isEmpty()) { /* consume request */ }
+                            if (index == 0) firstRequest.set(request); else secondRequest.set(request);
+                            byte[] payload = (index == 0 ? wrongCategory : clinic).getBytes(StandardCharsets.UTF_8);
+                            OutputStream output = socket.getOutputStream();
+                            output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                                    + "Content-Length: " + payload.length + "\r\nConnection: close\r\n\r\n")
+                                    .getBytes(StandardCharsets.US_ASCII));
+                            output.write(payload);
+                            output.flush();
+                        }
+                    }
+                } catch (Throwable failure) {
+                    serverFailure.set(failure);
+                }
+            }, "fake-naver-search-fallback");
+            responder.start();
+
+            List<PlaceCandidate> places = new NaverPlaceSearchClient(
+                    "http://127.0.0.1:" + server.getLocalPort() + "/search/v1/local")
+                    .searchMatching("서동 피부과", "서동 피부과", "서동 피부과",
+                            "test-client-id", "test-client-secret");
+            responder.join(3000L);
+
+            assertTrue("Fake NAVER endpoint did not finish", !responder.isAlive());
+            assertTrue("Fake NAVER endpoint failed: " + serverFailure.get(), serverFailure.get() == null);
+            assertTrue(firstRequest.get().contains("query=" + URLEncoder.encode("서동 피부과", "UTF-8")));
+            assertTrue(secondRequest.get().contains("query=" + URLEncoder.encode("피부과 서동", "UTF-8")));
+            NaverPlaceRelevance.Result matching = NaverPlaceRelevance.filter(
+                    "서동 피부과", "서동 피부과", "서동 피부과", places);
+            assertTrue(matching.rejectionReason, matching.accepted());
+            assertEquals(1, matching.indexes.size());
+            assertEquals("이종호피부과", places.get(matching.indexes.get(0)).name);
+        }
+    }
+
+
     @Test public void http401RemainsAnAuthenticationFailureWhenJsonBodyContainsCode200() throws Exception {
         String body = "{\"errorCode\":\"200\",\"message\":\"not authorized\"}";
         AtomicReference<Throwable> serverFailure = new AtomicReference<>();

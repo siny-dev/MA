@@ -134,6 +134,28 @@ public final class NaverPlaceRelevance {
         return String.join(" ", required);
     }
 
+    /** Search variants keep requested category and area; result acceptance still uses strict filtering. */
+    public static List<String> searchQueryVariants(String userRequest, String searchQuery) {
+        LinkedHashSet<String> variants = new LinkedHashSet<>();
+        String primary = preserveRequiredSearchTerms(userRequest, searchQuery).replaceAll("\\s+", " ").trim();
+        if (!primary.isEmpty()) variants.add(primary);
+
+        String category = requiredMedicalCategory(compact(userRequest));
+        List<String> areas = areaTokens(userRequest);
+        List<String> explicitPlaces = explicitPlaceTerms(userRequest);
+        areas.removeIf(area -> SHORT_CITIES.contains(area)
+                && explicitPlaces.stream().anyMatch(place -> place.startsWith(area)));
+        if (category.isEmpty() || areas.isEmpty()) return new ArrayList<>(variants);
+
+        String areaTerms = String.join(" ", areas);
+        String extraTerms = removeAreaTerms(primary, areas)
+                .replaceAll("(?i)" + Pattern.quote(category), " ")
+                .replaceAll("\\s+", " ").trim();
+        variants.add((category + " " + areaTerms + " " + extraTerms).trim());
+        variants.add((areaTerms + " " + category + " 의원 " + extraTerms).trim());
+        return new ArrayList<>(variants);
+    }
+
     /** Keeps an explicitly active medical condition when a short clarification answer supplies only an area. */
     public static String resolveActiveRequest(String previousRequest, String latestUtterance,
                                               String modelResolvedRequest) {

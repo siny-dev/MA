@@ -11,6 +11,15 @@ import java.util.Collections;
 import java.util.List;
 
 public final class NaverPlaceRelevanceTest {
+    @Test public void medicalSearchVariantsKeepTheSameAreaAndCategory() {
+        assertEquals(Arrays.asList("서동 피부과", "피부과 서동", "서동 피부과 의원"),
+                NaverPlaceRelevance.searchQueryVariants("서동 피부과", "서동 피부과"));
+        assertEquals(Arrays.asList("부산 금정구 서동 피부과", "피부과 부산 금정구 서동",
+                        "부산 금정구 서동 피부과 의원"),
+                NaverPlaceRelevance.searchQueryVariants("부산 금정구 서동 피부과",
+                        "부산 금정구 서동 피부과"));
+    }
+
     private PlaceCandidate candidate(String name, String category, String address, String roadAddress) {
         return new PlaceCandidate(name, category, address, roadAddress, 35.2134, 129.1056);
     }

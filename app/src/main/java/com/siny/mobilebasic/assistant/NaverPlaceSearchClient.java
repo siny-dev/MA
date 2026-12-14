@@ -75,6 +75,23 @@ public final class NaverPlaceSearchClient {
         }
     }
 
+    /** Retry narrow medical searches with alternate word order when the first result page has no verified match. */
+    public List<PlaceCandidate> searchMatching(String userRequest, String searchQuery,
+                                               String latestUtterance, String keyId, String key)
+            throws IOException {
+        List<PlaceCandidate> combined = new ArrayList<>();
+        List<String> queries = NaverPlaceRelevance.searchQueryVariants(userRequest, searchQuery);
+        for (String query : queries) {
+            List<PlaceCandidate> response = search(query, keyId, key);
+            for (PlaceCandidate candidate : response) {
+                if (!containsEquivalent(combined, candidate)) combined.add(candidate);
+            }
+            if (NaverPlaceRelevance.filter(userRequest, searchQuery, latestUtterance, combined).accepted())
+                break;
+        }
+        return combined;
+    }
+
     private static boolean containsEquivalent(List<PlaceCandidate> items, PlaceCandidate candidate) {
         for (PlaceCandidate item : items) {
             if (item.name.equals(candidate.name) && item.displayAddress().equals(candidate.displayAddress())) return true;
